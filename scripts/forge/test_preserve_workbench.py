@@ -170,6 +170,49 @@ class PreservationTests(unittest.TestCase):
                 api["rehearse"](self.out, bad, self.root)
         self.assertFalse((self.root / "outside").exists())
 
+    def test_compare_is_read_only_and_detects_same_size_changes(self):
+        snapshot = self.run_copy()["snapshot"]
+        original_names = set(self.out.rglob("*"))
+        def compare():
+            with patch.dict(preserve.__globals__, retain=lambda *args: self.fail("wrote a file")):
+                return api["compare"](self.src, self.out, snapshot)
+        exact = compare()
+        self.assertTrue(exact["matches_selected"])
+        self.assertFalse(exact["retirement_authorized"])
+        self.doc.write_bytes(b"later")
+        (self.src / "common" / "new.md").write_bytes(b"first")
+        (self.src / ".history" / "one.json").unlink()
+        (self.src / "projects" / "new").mkdir()
+        (self.src / ".imports").mkdir()
+        change = compare()
+        self.assertFalse(change["matches_selected"])
+        for key in ("files_changed", "files_missing", "files_added", "directories_added", "omissions_added"):
+            self.assertEqual(change[key], 1, key)
+        self.assertNotIn("new.md", json.dumps(change))
+        self.assertEqual(set(self.out.rglob("*")), original_names)
+
+    def test_compare_scope_and_unstable_source(self):
+        settings = self.src / "tsconfig.json"
+        settings.write_bytes(b"{}")
+        a = self.run_copy()["snapshot"]
+        b = preserve(self.src, self.out, include_records=True)["snapshot"]
+        settings.write_bytes(b"{ }")
+        self.assertTrue(api["compare"](self.src, self.out, a)["matches_selected"])
+        self.assertFalse(api["compare"](self.src, self.out, b, include_records=True)["matches_selected"])
+        original = api["catalog"]
+        def mutate(root, **options):
+            snapshot = original(root, **options)
+            self.doc.write_bytes(b"later")
+            return snapshot
+        with patch.dict(preserve.__globals__, catalog=mutate), self.assertRaisesRegex(ValueError, "changed"):
+            api["compare"](self.src, self.out, a)
+
+    def test_compare_does_not_report_an_intact_source_against_broken_archive(self):
+        snapshot = self.run_copy()["snapshot"]
+        (self.out / "objects" / self.hash).write_bytes(b"later")
+        with self.assertRaisesRegex(ValueError, "object content"):
+            api["compare"](self.src, self.out, snapshot)
+
     def test_reject_unstable_source_before_publishing(self):
         original = api["catalog"]
         def mutate(root, **options):

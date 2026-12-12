@@ -70,6 +70,13 @@ and direct `.runs/*.json` files if present. Unexpected run subdirectories or
 non-JSON files stop this mode. No referenced path is followed and no config
 is activated. Keep the resulting snapshot local; it can include user data.
 Imports and installed packages remain outside both modes.
+To compare the current selection with a previously retained snapshot without
+writing anything, use the same `--scripts` and record options and append
+`--compare <snapshot-sha256>`. This checks stored objects, history references,
+two source inventories and counts added, changed or missing entries without
+printing user paths. Exit 0 means the selected bytes and omission names match;
+1 indicates drift; 2 indicates an invalid comparison. Skipped contents are
+not inspected. A match does not authorize cleanup or establish current use.
 An archive does not clear those dependencies. Use
 `python -B -I scripts/forge/preserve-workbench.py --rehearse <snapshot-sha256>`
 to independently check a known snapshot ID. This reconstructs the selected

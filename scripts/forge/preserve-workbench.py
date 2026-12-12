@@ -241,6 +241,42 @@ def verified_plan(store, identity):
     return plan
 
 
+def read_object(objects, info):
+    body = stable_bytes(objects / info["sha256"], info["bytes"])
+    if len(body) != info["bytes"] or sha(body) != info["sha256"]:
+        raise ValueError("object content mismatch")
+    return body
+
+
+def compare(source, store, identity, *, include_records=False):
+    """Check current selected files and archive objects without writing either tree."""
+    if not store.is_relative_to(LOCAL) or source.is_relative_to(store) or store.is_relative_to(source):
+        raise ValueError("requires separate private preservation storage")
+    saved = verified_plan(store, identity)
+    live = catalog(source, include_records=include_records)
+    objects = store / "objects"
+    checked_objects = set()
+    for info in saved["files"].values():
+        key = info["sha256"], info["bytes"]
+        if key not in checked_objects:
+            read_object(objects, info)
+            checked_objects.add(key)
+    history, drafts = validate_links(saved["files"], objects)
+    if catalog(source, include_records=include_records) != live:
+        raise ValueError("source changed during comparison")
+    before, after = saved["files"], live["files"]
+    delta = {"files_changed": sum(before[name] != after[name] for name in before.keys() & after.keys())}
+    for field, label in (("files", "files"), ("directories", "directories"), ("omitted", "omissions")):
+        prior, current = set(saved[field]), set(live[field])
+        delta[label + "_added"] = len(current - prior)
+        delta[label + "_missing"] = len(prior - current)
+    return {**delta, "matches_selected": saved == live, "snapshot": identity,
+            "include_records": include_records, "source_files": len(after),
+            "source_bytes": live["logical_bytes"], "omitted_count": len(live["omitted"]),
+            "objects_checked": len(checked_objects), "history": history, "drafts": drafts,
+            "retirement_authorized": False}
+
+
 def rehearse(store, identity, scratch):
     """Restore into fresh private scratch and verify it without reading the source."""
     if not scratch.is_relative_to(LOCAL) or not store.is_relative_to(LOCAL):
@@ -253,9 +289,7 @@ def rehearse(store, identity, scratch):
         for folder in plan["directories"]:
             (target / folder).mkdir()
         for name, info in plan["files"].items():
-            body = stable_bytes(objects / info["sha256"], info["bytes"])
-            if len(body) != info["bytes"] or sha(body) != info["sha256"]:
-                raise ValueError("object content mismatch")
+            body = read_object(objects, info)
             with (target / name).open("xb") as stream:
                 stream.write(body)
         if catalog(target, include_records=True) != {**plan, "omitted": []}:
@@ -274,6 +308,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--scripts", type=Path)
+    parser.add_argument("--compare", metavar="SNAPSHOT_SHA256",
+                        help="read only: check selected documents against a trusted snapshot")
     parser.add_argument("--include-records", action="store_true",
                         help="also retain top-level .runs/*.json and tsconfig.json as inert private files")
     mode.add_argument("--rehearse", metavar="SNAPSHOT_SHA256",
@@ -281,6 +317,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.include_records and not args.scripts:
         parser.error("--include-records requires --scripts")
+    if args.compare is not None and not args.scripts:
+        parser.error("--compare requires --scripts")
     if args.scripts and (args.scripts.name != "scripts" or args.scripts.parent.name != "workbench"):
         parser.error("specify the workbench/scripts directory")
     try:
@@ -288,8 +326,12 @@ if __name__ == "__main__":
         if args.rehearse is not None:
             directory(LOCAL / "tmp", create=True)
             result = rehearse(store, args.rehearse, LOCAL / "tmp")
+        elif args.compare is not None:
+            result = compare(args.scripts, store, args.compare, include_records=args.include_records)
         else:
             result = preserve(args.scripts, store, include_records=args.include_records)
     except (ValueError, OSError, RecursionError) as error:
         parser.error("snapshot not confirmed: " + (str(error) if type(error) is ValueError else type(error).__name__))
     print(json.dumps(result))
+    if result.get("matches_selected") is False:
+        raise SystemExit(1)
