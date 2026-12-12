@@ -25,7 +25,10 @@ pin hashes sorted `.py` relative names, NUL, bytes and newline, matching the
 reviewed installed-source identity. Legacy additionally selects `spark_parser`,
 `uncompyle6` and `decompyle3`. Readback needs no engine.
 
-PyLingual selects `python`, `root` and a pinned `models_manifest`. That manifest
+PyLingual selects `python`, `root` and a pinned `models_manifest`. Keep the
+reviewed manifest in the local assets directory, **not** the protected
+configuration directory. Only the operator configuration reader can open the
+latter. The model runner verifies the asset digest before loading it. The manifest
 contains qualified versions, source/model/tokenizer file digests, runtime
 versions and fixed verification interpreters. Only the selected version's
 local models are loaded. No model download, pyenv/bootstrap or Redis is used.
@@ -41,6 +44,16 @@ engine deadlines in the existing 55-second/1-GiB helper family. Model calls have
 1–112,000 ms engine deadlines in a separate 135-second/6-GiB owned family. Set
 the model client's timeout above 135 seconds. Cancellation and cleanup use the
 existing REA process owner, with failed cleanup retained for retry.
+
+Each model process pins Python's temporary directory and all three temp
+environment variables to the same owned job subdirectory. Its bounded stderr
+records phase names and elapsed milliseconds, including when the process hits
+a deadline. The compiler still rejects paths outside that directory.
+
+For a five-minute owner, the acceptance script accepts `--bounded-batch`.
+It stops admitting new versions after 105 seconds of the measured group run.
+A partial result is not a pass. Resume only from a finalized receipt with a
+closed transport and empty provider temp root; do not use a progress snapshot.
 
 Target PYC modules and reconstructed source are never imported or executed.
 The fixed model verifier compiles generated source with the matching trusted
@@ -59,11 +72,11 @@ installed or upgraded by this provider.
 The non-model subset has passed current real CLI/MCP verification: installed
 known-source legacy PYC, native packaged-file inventory/extraction, all xdis
 renderings, version choices, text readback, actual deadlines, cancellation and
-cleanup. Current modern-model inference remains unverified because measured
-available RAM was below the resource admission. A separate deterministic
-resource-refusal check passed without model loading. The G06 group remains
-open; current receipts and remaining scope are in the private checklist and
-[verification index](verification.md).
+cleanup. On 2026-12-12, two bounded runs completed the modern-model subset
+for CPython 3.9 through 3.12. Each recovered the known addition function
+and passed the engine's recompile comparison. A separate deterministic
+resource-refusal check passed without model loading. The
+[verification index](verification.md) describes the limited fixture scope.
 
 Operator-provided engines retain their upstream licenses: python-xdis
 (GPL-2.0-or-later), uncompyle6 and decompyle3 (GPL-3.0-or-later), PyLingual

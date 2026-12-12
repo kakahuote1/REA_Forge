@@ -164,8 +164,20 @@ to G13; see [operation scope](android-build.md).
 
 The Python extraction-to-xdis boundary was separately read through the current
 CLI using an already retained PyInstaller member. Its source hash was unchanged;
-no extraction, target execution or model inference was repeated. G06 modern
-inference remains unverified.
+no extraction, target execution or model inference was repeated. For subsequent
+G06 inference results, see the dated entry below.
+
+## Python model verification, 2026-12-12
+
+Two bounded local stdio runs recovered a known-source addition function for
+CPython 3.9, 3.10, 3.11 and 3.12. Direct model times were 47.094, 40.110,
+35.875 and 39.953 seconds respectively. Each reported equivalence 1.0; this
+does not imply arbitrary programs can be reconstructed. The second run
+resumed a closed first batch, checking retained hashes before 3.12. Final
+readback verified all four outputs and one distinct unsupported-version
+rejection. No target module or generated source was executed. The earlier
+non-model subset was reused by reference, not rerun. CPU time and peak
+process-family memory were not measured. See [Python scope](python-bytecode.md).
 
 ## Python non-model subset, 2026-10-25
 
@@ -179,7 +191,7 @@ taking 86.891 seconds. Current stdio startup passed in 8.245 seconds with 265
 tools and 45 Forge entries, including missing-model isolation. Daily Codex
 registration remains unchanged.
 
-Modern PyLingual inference has not passed current Forge acceptance. The real
+Modern PyLingual inference was unverified at that checkpoint. The real
 attempt was refused before model loading at 1,974,095,872 available bytes,
 below the configured 3 GiB admission. Temporarily suspending the task-started
 Win10 preserved its state but yielded only 2,748,981,248 available bytes. The
@@ -189,7 +201,7 @@ pending consolidation. Other VMs and VM settings were not changed.
 The producing error now uses REA's retryable `resource_constraint` category,
 not unsupported-target reporting. Its deterministic refusal/cleanup tail passed
 in 4.477 seconds using an owned policy fixture, without loading models or
-re-running passed bytecode engines. The G06 checkbox stays open for actual
+re-running passed bytecode engines. At that point G06 still needed actual
 3.9–3.12 inference and remaining group closure. CPU time and peak process-family
 memory were not measured. See [Python scope](python-bytecode.md).
 

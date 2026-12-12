@@ -85,6 +85,7 @@ for (const [version, interpreter] of Object.entries(
   originals.set(path, sha(await readFile(path)));
 }
 const memoryOnly = process.argv.includes("--resource-refusal");
+const boundedBatch = process.argv.includes("--bounded-batch");
 let configurationPath = process.env.REA_FORGE_STATIC_CONFIG;
 if (memoryOnly) {
   configurationPath = join(fixtures, "resource-policy.json");
@@ -129,6 +130,7 @@ const prior = resumePath
   ? JSON.parse(await readFile(resumePath, "utf8"))
   : undefined;
 if (prior) {
+  assert.equal(prior.transport_closed, true);
   assert.equal(prior.checks.cli_mcp_route_parity, true);
   assert.equal(prior.provider_temp_empty, true);
   for (const [path, digest] of Object.entries(prior.fixture_hashes))
@@ -147,6 +149,7 @@ if (prior) {
     sha256: sha(await readFile(resumePath)),
   };
   report.checks = { ...prior.checks };
+  delete report.checks.originals_unchanged;
   report.results = [...prior.results];
   report.retained_extraction = prior.retained_extraction;
 }
@@ -361,6 +364,9 @@ try {
   } else
     for (const version of models.qualified_versions) {
       if (report.checks["pylingual_" + version]) continue;
+      // Leave room for a complete 145 s RPC and cleanup under a 5 min owner.
+      // Only a final, closed receipt is resumable, not a progress snapshot.
+      if (boundedBatch && performance.now() - started > 105000) break;
       const result = await call("forge_decompile_modern_python", {
         path: paths[version],
       });
@@ -388,7 +394,13 @@ try {
   for (const [path, digest] of originals)
     assert.equal(sha(await readFile(path)), digest);
   report.checks.originals_unchanged = true;
-  report.status = "passed";
+  const pending = memoryOnly
+    ? []
+    : models.qualified_versions.filter(
+        (version) => !report.checks["pylingual_" + version],
+      );
+  report.pending_models = pending;
+  report.status = pending.length === 0 ? "passed" : "partial";
 } catch (cause) {
   report.status = "failed";
   report.failure = String(cause);
@@ -422,8 +434,9 @@ try {
       scope: report.scope,
       receipt,
       elapsed_seconds: report.elapsed_seconds,
-      checks: report.checks,
-      provider_temp_empty: report.provider_temp_empty,
+        checks: report.checks,
+        pending_models: report.pending_models,
+        provider_temp_empty: report.provider_temp_empty,
     }),
   );
   if (report.status !== "passed") process.exitCode = 1;

@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.static_files import bounded_file, pinned, read_json, sha256_file
@@ -42,6 +44,14 @@ def require_model_memory(minimum: int) -> None:
 
 
 def main() -> None:
+    started = time.monotonic()
+
+    def checkpoint(phase: str) -> None:
+        # The owner retains this bounded stream even on a hard deadline.
+        print(json.dumps({"phase": phase, "elapsed_ms": round((time.monotonic() - started) * 1000)}),
+              file=sys.stderr, flush=True)
+
+    checkpoint("identity")
     job = Path(sys.argv[1]).resolve(strict=True)
     selected = read_json(job / "model-selection.json", 65536)
     source = job / "input.pyc"
@@ -74,6 +84,7 @@ def main() -> None:
     for name, expected in manifest["runtime_versions"].items():
         if importlib.metadata.version(name) != expected:
             raise ValueError("model runtime dependency version drifted: " + name)
+    checkpoint("asset_hashes")
     paths = {}
     for model in manifest["models"]:
         if "/py" + version.replace(".", "") + "-" not in model["repo"]:
@@ -88,17 +99,25 @@ def main() -> None:
         raise ValueError("selected version's local model set is incomplete")
     temporary = Path(os.environ["TEMP"]).resolve(strict=True) / "model-tmp"
     temporary.mkdir()
+    # PyLingual uses tempfile.TemporaryDirectory(). TMPDIR wins over TEMP
+    # on Windows too, and a prior gettempdir() may already have cached it.
+    # This process owns exactly one job; never change the parent's temp root.
+    tempfile.tempdir = str(temporary)
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
-                      HF_HOME=str(temporary), TORCH_HOME=str(temporary), TMP=str(temporary), TEMP=str(temporary),
+                      HF_HOME=str(temporary), TORCH_HOME=str(temporary),
+                      TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary),
                       USE_TF="0", USE_FLAX="0", TOKENIZERS_PARALLELISM="false")
     def deny_sockets(event, _args):
         if event in {"socket.connect", "socket.connect_ex", "socket.getaddrinfo", "socket.bind"}:
             raise PermissionError("offline model operation does not use sockets")
     sys.addaudithook(deny_sockets)
     sys.path.insert(0, str(root))
+    checkpoint("torch_import")
     import torch
+    checkpoint("transformers_import")
     import transformers
     torch.set_num_threads(2)
+    checkpoint("engine_import")
     from pylingual.models import CacheTranslator
     import pylingual.decompiler as engine
     import pylingual.utils.generate_bytecode as compiler
@@ -106,16 +125,20 @@ def main() -> None:
     def load_models(_config, target, redis_cache_server_ip=None, redis_port=None):
         if target.as_tuple() != pair or redis_cache_server_ip is not None:
             raise ValueError("only the selected offline model is admitted")
+        checkpoint("segmenter_load")
         segmenter_model = transformers.AutoModelForTokenClassification.from_pretrained(
             str(paths["segmenter"]), local_files_only=True, trust_remote_code=False, use_safetensors=True)
         segmenter_tokenizer = transformers.PreTrainedTokenizerFast(tokenizer_file=str(paths["tokenizer"] / "tokenizer.json"),
             unk_token="[UNK]", pad_token="[PAD]", cls_token="[CLS]", sep_token="[SEP]", mask_token="[MASK]")
         segmenter = transformers.pipeline("token-classification", model=segmenter_model,
             tokenizer=segmenter_tokenizer, aggregation_strategy="none", device=-1)
+        checkpoint("translator_load")
         translator = transformers.T5ForConditionalGeneration.from_pretrained(
             str(paths["statement"]), local_files_only=True, trust_remote_code=False, use_safetensors=True)
         tokenizer = transformers.RobertaTokenizer.from_pretrained(str(paths["tok"]), local_files_only=True)
-        return segmenter, CacheTranslator(translator, tokenizer, python_version=version, device="cpu")
+        translator = CacheTranslator(translator, tokenizer, python_version=version, device="cpu")
+        checkpoint("inference")
+        return segmenter, translator
     def compile_local(py_file, out_file, target):
         if target.as_tuple() != pair:
             raise ValueError("verification compiler version mismatch")
@@ -129,16 +152,19 @@ def main() -> None:
             raise compiler.CompileError(outcome.stderr.decode("utf-8", errors="replace")[:2000])
     engine.load_models, engine.compile_version, compiler.compile_version = load_models, compile_local, compile_local
     # compile_version compiles generated source bytes only; it never imports/runs them.
+    checkpoint("decompile")
     result = engine.decompile(source, top_k=1, timeout=35)
     text = result.decompiled_source
     if len(text.encode("utf-8")) > 1024 * 1024:
         raise ValueError("model source output exceeds its bound")
+    checkpoint("equivalence")
     success = result.calculate_success_rate()
     report = {"analysis_status": "decompiled", "engine": "pylingual", "text": text,
               "pyc": {"version": list(pair), "implementation": "CPython"},
               "equivalence_success_rate": success, "equivalence_verified": success == 1,
               "source_execution": False, "network_used": False}
     (job / "model-result.json").write_text(json.dumps(report, ensure_ascii=True, allow_nan=False), encoding="utf-8")
+    checkpoint("complete")
 
 
 if __name__ == "__main__":
