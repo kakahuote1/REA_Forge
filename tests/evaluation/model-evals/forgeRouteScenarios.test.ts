@@ -29,6 +29,26 @@ describe("Forge planning transcripts (no live model or tool calls)", () => {
     expect(forgeRoutingScenarios(new Set(cases.map(([id]) => "forge-zh-" + id)))).toHaveLength(8);
   });
 
+  it("requires one completed answer from the same passive turn", () => {
+    const id = "forge-zh-model";
+    const text = '{"operation":null,"environment":"missing_dependency"}';
+    const [start, reply, end] = transcript(text);
+    const item = (content: unknown) => ({
+      type: "item.completed", item: { type: "agent_message", content },
+    });
+    const grade = (...events: unknown[]) => matchesForgePlan(id, text, events);
+    expect(grade({ type: "thread.started" }, start, item([{ text }]), end)).toBe(true);
+    expect(grade(start, { type: "item.completed", item: { type: "reasoning" } }, reply, end)).toBe(true);
+    expect(grade(end)).toBe(false);
+    expect(grade(start, end)).toBe(false);
+    expect(grade(reply, end)).toBe(false);
+    expect(grade(start, item([{ text: "{}" }]), end)).toBe(false);
+    expect(grade(start, reply, item([]), end)).toBe(false);
+    expect(grade(start, reply, reply, end)).toBe(false);
+    expect(grade(start, reply, end, start, end)).toBe(false);
+    expect(grade(start, { type: "item.completed", item: { type: "mcp_tool_call" } }, reply, end)).toBe(false);
+  });
+
   it.each(cases)("grades %s through the existing gate", (id, operation, environment) => {
     const [scenario] = forgeRoutingScenarios(new Set(["forge-zh-" + id]));
     if (!scenario) throw new Error("missing scenario");

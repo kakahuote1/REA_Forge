@@ -1,7 +1,11 @@
 # Forge static tools
 
-Use the actual advertised schema and `binary_session` availability first.
-These tools take explicit inputs and do not require `open_binary`. The explicit
+For a file question, start with the matching advertised path-based operation.
+No session preflight or `open_binary` is needed. Check `binary_session` only
+for a session question, an uncertain binding or a missing capability.
+For PE architecture and imports, start with the summary (not the headers
+facet), then page imports from the same receipt. For .NET type names, use
+the types view with details off. The explicit
 private configuration selects engine pins, allowed roots and data ownership.
 Readiness checks only configuration and file presence; the call performs the
 existing engine verification. A missing family does not disable its peers.

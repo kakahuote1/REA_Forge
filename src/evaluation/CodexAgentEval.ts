@@ -73,7 +73,7 @@ const callFromParsed = (
   };
 };
 
-const agentTextFromItem = (value: unknown): string | undefined => {
+export const agentTextFromItem = (value: unknown): string | undefined => {
   const item = record(value);
   if (item?.type !== "agent_message") return undefined;
   const direct = textValue(item.text) ?? textValue(item.message);

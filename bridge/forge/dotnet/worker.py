@@ -29,11 +29,32 @@ def no_reparse(path: Path) -> None:
 
 
 class Work:
-    def __init__(self) -> None:
+    def __init__(self, request: Path, operation: str) -> None:
+        owner = request.parent
+        if (request.name != "request.json" or not owner.name.startswith("forge-dotnet-request-")
+                or owner.parent != PRIVATE_ROOT / "tmp" or CONFIG_PATH != owner / "configuration.json"
+                or request.resolve(strict=True) != request or not request.is_file()
+                or CONFIG_PATH.resolve(strict=True) != CONFIG_PATH or not CONFIG_PATH.is_file()):
+            raise ValueError(".NET request must belong to the selected private runtime")
+        no_reparse(request)
+        no_reparse(CONFIG_PATH)
+        if operation not in {"forge_inspect_dotnet", "forge_decompile_dotnet", "forge_read_dotnet_resource",
+                             "forge_edit_dotnet", "forge_compile_dotnet"}:
+            raise ValueError("unsupported Forge .NET operation")
         self.config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["dotnet"]
         self.root = PRIVATE_ROOT / "work/dotnet" / secrets.token_hex(16)
-        for folder in ("inputs", "outputs", "tmp", "logs"):
-            (self.root / folder).mkdir(parents=True)
+        # Preserve evidence, not a permanent copy of every read-only input.
+        # OwnedStaticHelper releases the request after the whole process tree settles.
+        self.root.mkdir(parents=True)
+        (self.root / "logs").mkdir()
+        if operation in {"forge_edit_dotnet", "forge_compile_dotnet"}:
+            self.workspace = self.root
+            (self.root / "outputs").mkdir()
+        else:
+            self.workspace = owner / self.root.name
+            self.workspace.mkdir()
+        for folder in ("inputs", "tmp"):
+            (self.workspace / folder).mkdir()
         self.inputs: list[dict] = []
         self.native: list[dict] = []
         build = PRIVATE_ROOT / "build/dotnet"
@@ -76,7 +97,7 @@ class Work:
         identity = {"path": str(path), "sha256": sha256(path), "size_bytes": path.stat().st_size,
                     "is_pe": not source}
         self.inputs.append(identity)
-        output = self.root / "inputs" / (secrets.token_hex(8) + path.suffix)
+        output = self.workspace / "inputs" / (secrets.token_hex(8) + path.suffix)
         shutil.copyfile(path, output)
         if sha256(output) != identity["sha256"]:
             raise ValueError("input changed during copy")
@@ -84,18 +105,18 @@ class Work:
 
     def call(self, operation: str, arguments: dict) -> dict:
         tag = secrets.token_hex(8)
-        request = self.root / "tmp" / (tag + ".json")
+        request = self.workspace / "tmp" / (tag + ".json")
         request.write_text(json.dumps({"operation": operation, **arguments}), encoding="utf-8")
         log = self.root / "logs" / (tag + ".json")
         env = {"SystemRoot": os.environ["SystemRoot"], "WINDIR": os.environ["SystemRoot"],
-               "TEMP": str(self.root / "tmp"), "TMP": str(self.root / "tmp"),
-               "USERPROFILE": str(self.root / "tmp"), "DOTNET_ROOT": str(self.runtime.parent),
+               "TEMP": str(self.workspace / "tmp"), "TMP": str(self.workspace / "tmp"),
+               "USERPROFILE": str(self.workspace / "tmp"), "DOTNET_ROOT": str(self.runtime.parent),
                "DOTNET_MULTILEVEL_LOOKUP": "0", "DOTNET_NOLOGO": "1",
-               "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "REA_FORGE_DNSPY_WORKSPACE": str(self.root)}
+               "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "REA_FORGE_DNSPY_WORKSPACE": str(self.workspace)}
         started = time.monotonic()
         with log.open("xb") as output:
             process = subprocess.Popen([str(self.runtime), str(self.assembly), str(request)],
-                cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                cwd=self.workspace, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             try:
                 (self.root / "logs" / (tag + ".owner.json")).write_text(
@@ -137,8 +158,8 @@ class Work:
             "metadata": self.call("inspect_metadata", {"path": str(output)})}
 
 
-def execute(operation: str, arguments: dict) -> dict:
-    work = Work()
+def execute(request: Path, operation: str, arguments: dict) -> dict:
+    work = Work(request, operation)
     if operation == "forge_compile_dotnet":
         source = work.copy(arguments["source_path"], source=True)
         output = work.output(arguments["output_name"])
@@ -177,7 +198,7 @@ if __name__ == "__main__":
         if path.stat().st_size > 8 * 1024 * 1024:
             raise ValueError("request exceeds 8 MiB")
         request = json.loads(path.read_text(encoding="utf-8"))
-        print(json.dumps({"ok": True, "value": execute(request["operation"], request["arguments"])}))
+        print(json.dumps({"ok": True, "value": execute(path, request["operation"], request["arguments"])}))
     except Exception as error:
         print(json.dumps({"ok": False, "error": {"kind": type(error).__name__, "message": str(error)[:4096]}}))
         sys.exit(2)

@@ -145,6 +145,16 @@ try {
       assert.equal(item.exit_code, 0);
       native.push(item);
     }
+    const retained = await readdir(value.workspace);
+    if (name === "forge_compile_dotnet" || name === "forge_edit_dotnet") {
+      assert.ok(retained.includes("outputs"));
+      assert.ok(retained.includes("inputs"));
+    } else {
+      assert.deepEqual(retained, ["logs"]);
+      for (const log of value.native) {
+        assert.equal(hash(await readFile(log.log_path)), log.log_sha256);
+      }
+    }
     workspaces.add(value.workspace);
     return value;
   };

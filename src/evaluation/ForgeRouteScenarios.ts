@@ -1,3 +1,5 @@
+import { agentTextFromItem } from "./CodexAgentEval.js";
+
 /** Opt-in, plan-only cases. These carry no path, permission or executable input. */
 const plans = [
   ["pe", "只查看本地 PE 的节表和文件头，不需要反编译。", "forge_inspect_pe", "host_static"],
@@ -21,32 +23,38 @@ export const forgeRoutingScenarios = (requested: ReadonlySet<string>) =>
     }] : [];
   });
 
-function passiveEvent(event: unknown): boolean {
-  if (!event || typeof event !== "object" || !("type" in event)) return false;
-  switch (event.type) {
-    case "thread.started":
-    case "turn.started":
-    case "turn.completed":
-      return !("item" in event);
-    case "item.started":
-    case "item.updated":
-    case "item.completed": {
-      const item = "item" in event ? event.item : null;
-      return item !== null && typeof item === "object" && "type" in item &&
-        (item.type === "agent_message" || item.type === "reasoning");
+function singleAnswer(events: readonly unknown[]): string | undefined {
+  let started = false;
+  let answer: string | undefined;
+  for (const [index, event] of events.entries()) {
+    if (!event || typeof event !== "object" || !("type" in event)) return;
+    if (event.type === "thread.started" && index === 0 && !("item" in event)) continue;
+    if (event.type === "turn.started" && !started && !("item" in event)) {
+      started = true;
+      continue;
     }
-    default:
-      return false;
+    if (!started) return;
+    if (event.type === "turn.completed") {
+      return index === events.length - 1 && !("item" in event) ? answer : undefined;
+    }
+    if (event.type !== "item.started" && event.type !== "item.updated" &&
+        event.type !== "item.completed") return;
+    const item = "item" in event ? event.item : null;
+    if (!item || typeof item !== "object" || !("type" in item)) return;
+    if (item.type === "reasoning") continue;
+    if (item.type !== "agent_message" || answer !== undefined) return;
+    if (event.type === "item.completed") {
+      answer = agentTextFromItem(item);
+      if (!answer) return;
+    }
   }
+  return undefined;
 }
 
 /** Grade a plan separately from observed tool calls or verified artifact facts. */
 export function matchesForgePlan(id: string, text: string, events: readonly unknown[]): boolean {
   const plan = plans.find(([key]) => id === "forge-zh-" + key);
-  const last = events.at(-1);
-  if (!plan || text.length > 512 || !last || typeof last !== "object" ||
-      !("type" in last) || last.type !== "turn.completed" ||
-      !events.every(passiveEvent)) return false;
+  if (!plan || text.length > 512 || singleAnswer(events) !== text) return false;
   try {
     const answer: unknown = JSON.parse(text);
     return answer !== null && typeof answer === "object" && Object.keys(answer).length === 2 &&

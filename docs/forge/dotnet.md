@@ -68,6 +68,12 @@ owns the complete helper family, with a 55-second deadline and 1 GiB memory
 bound. Cancellation and close use REA's existing admission and cleanup owners.
 Failed cleanup is not inferred from an old numeric PID or silently discarded.
 
+For inspection, metadata, decompilation and resource reads, the input copy and
+native request are temporary. The reported workspace holds the native logs;
+the original path and digest identify the input. Only edits and compilation
+retain their input and output workspaces. Rebuild the private worker manifest
+when updating the Python worker, keeping separate roots for older deployments.
+
 ## Limits
 
 - No target execution, debugging, arbitrary dnSpy plugin or general script
