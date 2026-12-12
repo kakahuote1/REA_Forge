@@ -118,10 +118,11 @@ function Header:update()
 end
 
 local controls = {
-  {"文件树", "treeview:toggle"},
+  {"侧栏", "treeview:toggle"},
   {"查找文件", "core:find-file"},
   {"命令", "core:find-command"},
-  {"保存", "doc:save"}
+  {"保存", "doc:save"},
+  {"输出", "forge-editor:toggle-output"}
 }
 function Header:draw()
   self:draw_background(style.background2)
@@ -361,5 +362,44 @@ if type(tree)=="table" and tree.node and tree.node.type=="leaf" and tree.context
 end
 
 core.root_view:get_primary_node():split("up", Header(), {y=true}, false)
+-- Dock the native log without spawning a console or a separate message reader.
+local Output = require("core.logview"):extend()
+Output.context = "application"
+function Output:new()
+  -- The native constructor posts a clipboard hint; defer it until requested.
+  View.new(self)
+  self.visible=false
+end
+
+function Output:toggle()
+  if not self.expanding then Output.super.new(self) end
+  self.visible=not self.visible
+  if not self.visible and core.active_view==self then
+    core.set_active_view(ui.active_doc() or core.root_view:get_primary_node().active_view)
+  end
+  core.redraw=true
+end
+
+function Output:set_target_size(axis,value)
+  if axis~="y" then return false end
+  self.height=value
+  return true
+end
+
+function Output:update()
+  if not self.visible then self.size.y=0; return end
+  local height=core.root_view.size.y
+  local room=math.floor(height*0.38)
+  self.size.y=math.min(room, math.max(3*style.font:get_height(), self.height or 140*SCALE))
+  Output.super.update(self)
+end
+
+function Output:draw()
+  if self.visible then Output.super.draw(self) end
+end
+
+local output = Output()
+command.add(nil, {["forge-editor:toggle-output"]=function() output:toggle() end})
+core.root_view:get_primary_node():split("down", output, {y=true}, true)
 core.root_view.root_node:update_layout()
 return ui

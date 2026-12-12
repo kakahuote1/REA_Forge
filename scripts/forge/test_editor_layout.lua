@@ -30,7 +30,9 @@ local style = { font=font(7), code_font=font(8), big_font=font(21) }
 local config = { plugins = {}, ignore_files = {} }
 local common = {}
 local api = { project_dir = "D:\\项目", root_view = {root_node = {update_layout=function() end}} }
-local node = { split = function(_,side,view) assert(side=="up"); bar=view end }
+local node = { split = function(_,side,view)
+  if side=="up" then bar=view else assert(side=="down" and view.size.y==0) end
+end }
 function api.root_view.root_node:get_node_for_view(view)
   if api.command_view and api.command_view == view then return {active_view=view} end
   if node.active_view == view then return node end
@@ -39,7 +41,7 @@ function api.root_view:get_primary_node() return node end
 function api.set_active_view(v) api.active_view = v end
 local base = {}
 function base:extend()
-  return setmetatable({}, {__index=self, __call=function(cls)
+  return setmetatable({super=self}, {__index=self, __call=function(cls)
     local o=setmetatable({}, {__index=cls})
     o:new()
     return o
@@ -62,6 +64,7 @@ renderer={font={load=function() return {} end,group=function(arr) return arr[1] 
           draw_rect=function() end}
 package.loaded["core"] = api
 package.loaded["core.view"] = base
+package.loaded["core.logview"] = base:extend()
 package.loaded["core.style"] = style
 package.loaded["core.common"] = common
 package.loaded["core.config"] = config
