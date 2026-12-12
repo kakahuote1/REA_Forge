@@ -169,9 +169,22 @@ fresh working directory, the staged data and profile, and a small archived
 document as opaque input to an in-memory load/save check. Documents never
 enter the Lua search path. The package is checked before and after, the
 reconstructed library is checked against its snapshot, and only private
-temporary copies are released. The result does not deploy a package, run
+temporary copies are released. By default it does not deploy a package, run
 the editor executable, test its GUI or authorize retirement. Synthetic
 failure cases: `python -B -I scripts/forge/test_editor_portable.py`.
+
+On Windows, add `--publish-editor` to retain the verified bundle at
+`.forge-local/editor` after the checks pass. It requires a new destination:
+it neither updates nor merges a previously published copy. Even an empty
+directory created during verification blocks publication. Libraries with
+a `.lite_project.lua` startup file are not eligible. No shortcut, file
+association, background service or user preference is installed.
+
+To use the offline copy, open `portable/runtime/lite-xl/lite-xl.exe` in that
+directory and use `Ctrl+Shift+C` (**Change Project Folder**) to select
+`.forge-local/editor/documents`. Edits to these copies are
+independent of the archive and original files. This provides an editor,
+not a connected device or a replacement for the original services.
 
 With FontTools and texlua available,
 `python -B -I scripts/forge/test_editor_fonts.py --fonts <lite-xl-data-fonts>`

@@ -1,6 +1,7 @@
 """Synthetic Lite XL distribution and opaque editor archive; no executable is run."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import tempfile
@@ -47,6 +48,54 @@ class PortableTests(unittest.TestCase):
     def run_check(self, digest, probe=None):
         with patch("subprocess.Popen", side_effect=AssertionError("unexpected child")):
             return api["rehearse"](self.old, digest, self.store, self.identity, self.scratch, probe)
+
+    def publish(self, probe):
+        with patch.dict(archive, LOCAL=self.root), patch("subprocess.Popen", side_effect=AssertionError):
+            return api["rehearse"](self.old, self.manifest(), self.store, self.identity,
+                                   self.root / "tmp", probe, publish=True)
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows no-replace rename")
+    def test_publish_once_and_never_replace_even_an_empty_destination(self):
+        (self.root / "tmp").mkdir()
+        target = self.root / "editor"
+
+        def racing_probe(editor, documents, plan):
+            target.mkdir()
+            return {}
+
+        with self.assertRaises(FileExistsError):
+            self.publish(racing_probe)
+        self.assertEqual(list(target.iterdir()), [])
+        target.rmdir()
+        result = self.publish(lambda *_: {})
+        self.assertTrue(result["deployed"])
+        self.assertFalse(result["retirement_authorized"])
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+        self.assertTrue((target / "portable" / api["EDITOR"] / "user" / "init.lua").is_file())
+        doc = target / "documents" / "projects" / "草稿.md"
+        self.assertEqual(doc.read_bytes(), b"draft\r\n")
+        doc.write_bytes(b"user edit")
+        with self.assertRaisesRegex(ValueError, "new editor destination"):
+            self.publish(lambda *_: self.fail("probe should not run"))
+        self.assertEqual(doc.read_bytes(), b"user edit")
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows no-replace rename")
+    def test_do_not_publish_implicit_project_code_or_unverified_extras(self):
+        (self.root / "tmp").mkdir()
+
+        def extra(editor, documents, plan):
+            (documents.parent / "extra").touch()
+            return {}
+
+        with self.assertRaisesRegex(ValueError, "unexpected editor bundle entry"):
+            self.publish(extra)
+        library = self.root / "offline"
+        (library / "projects" / ".LITE_PROJECT.lua").write_bytes(b"opaque")
+        self.identity = archive["preserve"](library, self.store)["snapshot"]
+        with self.assertRaisesRegex(ValueError, "project startup code"):
+            self.publish(lambda *_: {})
+        self.assertFalse((self.root / "editor").exists())
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
 
     def test_libraries_stay_separate_and_restore_without_the_source(self):
         def probe(editor, documents, plan):

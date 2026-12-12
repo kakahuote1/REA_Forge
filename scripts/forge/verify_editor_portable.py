@@ -1,6 +1,7 @@
-"""Rehearse the reviewed Lite XL 2.1.8 layout in private scratch. No installation or GUI."""
+"""Check a private Lite XL 2.1.8 package. Optional first publication on Windows; no GUI."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -124,7 +125,14 @@ def native_probe(editor, documents, plan):
             "document_sha256": info["sha256"], "native_rendering": False}
 
 
-def rehearse(root, digest, store, snapshot, scratch, probe=native_probe):
+def rehearse(root, digest, store, snapshot, scratch, probe=native_probe, *, publish=False):
+    if publish:
+        # Windows rename fails even for an empty existing directory. POSIX can replace it.
+        if os.name != "nt":
+            raise ValueError("publication requires Windows no-replace rename")
+        destination = scratch.parent / "editor"
+        if scratch != archive["LOCAL"] / "tmp" or os.path.lexists(destination):
+            raise ValueError("expected private tmp and a new editor destination")
     if not scratch.is_relative_to(archive["LOCAL"]) or root.is_relative_to(scratch) or scratch.is_relative_to(root):
         raise ValueError("use separate private scratch")
     directory(scratch)
@@ -132,7 +140,8 @@ def rehearse(root, digest, store, snapshot, scratch, probe=native_probe):
     expected = inputs(root, digest)
     runtime_bytes = sum(size for size, _ in expected.values())
     with tempfile.TemporaryDirectory(dir=scratch, prefix="editor-portable-") as temp:
-        package, documents = Path(temp) / "portable", Path(temp) / "documents"
+        bundle = Path(temp) / "editor"
+        package, documents = bundle / "portable", bundle / "documents"
         editor = package / EDITOR
         for name, identity in expected.items():
             copy_verified(root / name, package / name, identity)
@@ -152,12 +161,20 @@ def rehearse(root, digest, store, snapshot, scratch, probe=native_probe):
         library = archive["verify_restored"](store, snapshot, documents, plan)
         if sha(stable_bytes(root / "config/release-manifest.json", 2*1024*1024)) != digest:
             raise ValueError("release changed during rehearsal")
+        if publish:
+            directory(bundle)
+            if set(bundle.iterdir()) != {package, documents}:
+                raise ValueError("unexpected editor bundle entry")
+            # Opening even a subfolder as a project may evaluate this file.
+            if any(Path(name).name.casefold() == ".lite_project.lua" for name in plan["files"]):
+                raise ValueError("archive includes project startup code")
+            bundle.rename(destination)
     if Path(temp).exists():
         raise ValueError("portable scratch not released")
     return {"release": digest, "runtime_files": len(RUNTIME_FILES), "runtime_bytes": runtime_bytes,
             "layout_sha256": sha(json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()),
             "library": library, "checks": observations, "temporary_tree_released": True,
-            "deployed": False, "retirement_authorized": False}
+            "deployed": publish, "retirement_authorized": False}
 
 
 if __name__ == "__main__":
@@ -165,12 +182,14 @@ if __name__ == "__main__":
     parser.add_argument("--distribution", required=True, type=Path)
     parser.add_argument("--release-sha256", required=True)
     parser.add_argument("--snapshot", required=True)
+    parser.add_argument("--publish-editor", action="store_true",
+                        help="retain the verified offline package under .forge-local/editor only if absent")
     args = parser.parse_args()
     try:
         local = archive["LOCAL"]
         directory(local / "tmp", create=True)
         report = rehearse(args.distribution, args.release_sha256, local / "workbench-preserved",
-                          args.snapshot, local / "tmp")
+                          args.snapshot, local / "tmp", publish=args.publish_editor)
     except (ValueError, OSError, subprocess.TimeoutExpired, RecursionError) as error:
         parser.error(str(error) if type(error) is ValueError else type(error).__name__)
     print(json.dumps(report))
