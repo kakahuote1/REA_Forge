@@ -111,7 +111,10 @@ it exercises mock font metrics and does not launch Lite XL.
 Use `texlua scripts/forge/test_editor_native.lua <trusted-lite-xl-data-directory>`
 to test the installed Lua layout, tree, menu, and log classes on a synthetic
 project with no window. This intentionally loads code from that trusted
-distribution, not the user profile or project. It is not a rendering test.
+distribution, not the user profile or project. It also runs the native
+path-selection code with simulated Windows paths and the native document
+loader and saver against memory streams. This characterizes stock Lite XL
+2.1.8 newline behavior. It does not verify native rendering or disk writes.
 With FontTools and texlua available,
 `python -B -I scripts/forge/test_editor_fonts.py --fonts <lite-xl-data-fonts>`
 checks glyph coverage and reruns that fixture using the local Fira Sans and

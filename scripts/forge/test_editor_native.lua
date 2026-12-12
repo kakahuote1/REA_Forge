@@ -160,3 +160,66 @@ for _,sep in ipairs{"/","\\"} do
   for _,entry in ipairs(files) do assert(allowed[entry.filename]) end
 end
 print("PASS: native dirwatch and large-project basename rule; 9 reserved, 7 visible, two separators")
+
+-- Only the native bootstrap's path-selection logic. No application startup,
+-- native module lookup, filesystem access, or real environment reads.
+local function placement(dir, adjacent)
+  local env = {
+    PLATFORM="Windows", ARCH="x86_64", EXEFILE=dir.."\\lite-xl.exe",
+    os={getenv=function(key) if key=="LITE_USERDIR" then return "X:\\isolated" end end},
+    package={config="\\",searchers={noop,noop}}, table={pack=table.pack,unpack=table.unpack},
+    system={get_file_info=function(path)
+      assert(path==dir.."\\user")
+      if adjacent then return {type="dir"} end
+    end}, tonumber=tonumber, bit32={}, require=function(name)
+      assert(name=="core.utf8string" or name=="core.process")
+    end,
+  }
+  assert(loadfile(data.."/core/start.lua","t",env))()
+  assert(env.USERDIR==(adjacent and dir.."\\user" or "X:\\isolated"))
+  assert(env.package.path:sub(1,#env.USERDIR+1)==env.USERDIR.."/")
+  return env.DATADIR
+end
+assert(placement("X:\\portable",false)=="X:\\portable\\data")
+assert(placement("X:\\portable",true)=="X:\\portable\\data")
+assert(placement("X:\\portable\\bin",false)=="X:\\portable\\share\\lite-xl")
+print("PASS: Lite XL profile precedence and three Windows data layouts")
+
+-- Use an in-memory input/output stream and the native Doc:load/save methods.
+-- These cases describe upstream normalization, not byte-preserving recovery.
+local function roundtrip(input)
+  local saved = {}
+  local function open(name, mode)
+    assert(name=="example.txt")
+    if mode=="rb" then
+      return {close=noop, lines=function()
+        local cursor=1
+        return function()
+          if cursor>#input then return end
+          local eol=input:find("\n",cursor,true) or #input+1
+          local line=input:sub(cursor,eol-1)
+          cursor=eol+1
+          return line
+        end
+      end}
+    end
+    assert(mode=="wb")
+    return {close=noop, write=function(_,line) saved[#saved+1]=line end}
+  end
+  local deps = {["core.object"]=require("core.object"), ["core.doc.highlighter"]=function()
+    return {lines={},soft_reset=noop} end, ["core.syntax"]={get=noop}, core=core,
+    ["core.config"]=config, ["core.common"]=common}
+  local env = setmetatable({io={open=open},require=function(k) return assert(deps[k],k) end},{__index=_G})
+  local Doc=assert(loadfile(data.."/core/doc/init.lua","t",env))()
+  Doc.reset_syntax=noop
+  local doc=Doc("example.txt","X:\\example.txt",false)
+  doc:save()
+  assert(not doc:is_dirty())
+  return table.concat(saved)
+end
+assert(roundtrip("a \t\n")=="a \t\n")
+assert(roundtrip("测试\r\n")=="测试\r\n")
+assert(roundtrip("")=="\n")
+assert(roundtrip("a")=="a\n")
+assert(roundtrip("a\nb\r\n")=="a\r\nb\r\n")
+print("PASS: native document stream; LF, CRLF, empty, no final newline and mixed newlines")
