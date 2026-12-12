@@ -55,6 +55,21 @@ no group passes from these counts alone.
 
 ## Preserve human editor data separately
 
+Lite XL can load and consume a saved workspace as executable Lua. Keep this
+state separate from the script library. With the editor closed, run
+`python -B -I scripts/forge/preserve-workbench.py --workspace-state <absolute-workbench/lite-xl-user/ws>`.
+This reads only direct, regular workspace files named `<project>-<number>`,
+uses the same private object store, and emits a distinct manifest digest.
+It does not execute the bytes, open referenced files or activate the state.
+
+Use `--verify-workspace <digest>` instead of the source option to verify
+all of those archived objects without the original directory. To inspect
+a known file, append `--review-workspace <exact-basename>`. This creates a
+non-overwriting, digest-named `.txt` in the private review directory.
+Review as data only. Never copy it into the editor's active `ws` directory.
+The recovery state may contain private text; it is not proof of unsaved work
+or permission to remove the old profile.
+
 `python -B -I scripts/forge/preserve-workbench.py --scripts <absolute-workbench-scripts-directory>`
 reads only the named editor collections, metadata, content store, trash,
 drafts and version history. It stores opaque SHA-256 objects and a relative

@@ -184,6 +184,78 @@ def preserve(source, output, *, include_records=False):
             "retirement_authorized": False}
 
 
+def workspace_name(name):
+    return (isinstance(name, str) and re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+-[0-9]+', name)
+            and not PureWindowsPath(name).is_reserved())
+
+
+def workspace_catalog(ws):
+    """Treat Lite XL's executable recovery state as opaque bytes, not documents."""
+    if ws.parts[-3:] != ("workbench", "lite-xl-user", "ws"):
+        raise ValueError("expected the workbench/lite-xl-user/ws directory")
+    directory(ws)
+    files, names = {}, set()
+    total = 0
+    with os.scandir(ws) as entries:
+        for entry in entries:
+            if (len(files) >= MAX_ENTRIES or not workspace_name(entry.name)
+                    or entry.name.casefold() in names):
+                raise ValueError("unexpected or ambiguous workspace entry")
+            names.add(entry.name.casefold())
+            body = stable_bytes(Path(entry.path), min(MAX_FILE, MAX_BYTES - total))
+            total += len(body)
+            files[entry.name] = {"bytes": len(body), "sha256": sha(body)}
+    return {"schema": "lite-xl-inert-1", "files": files, "logical_bytes": total}
+
+
+def preserve_workspace(ws, output):
+    if not output.is_relative_to(LOCAL) or ws.is_relative_to(output) or output.is_relative_to(ws):
+        raise ValueError("requires separate private preservation storage")
+    plan = workspace_catalog(ws)
+    data = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
+    if len(data) > MAX_FILE:
+        raise ValueError("oversized workspace manifest")
+    directory(output, create=True)
+    for sub in ("objects", "manifests"):
+        directory(output / sub, create=True)
+    created = 0
+    for name, info in plan["files"].items():
+        body = stable_bytes(ws / name, info["bytes"])
+        if sha(body) != info["sha256"]:
+            raise ValueError("workspace bytes changed")
+        created += retain(output / "objects", info["sha256"], body)
+    if workspace_catalog(ws) != plan:
+        raise ValueError("workspace changed; no manifest published")
+    identity = sha(data)
+    retain(output / "manifests", identity + ".json", data)
+    return {"snapshot": identity, "file_count": len(plan["files"]),
+            "logical_bytes": plan["logical_bytes"], "new_objects": created,
+            "retirement_authorized": False}
+
+
+def check_workspace(store, identity, selected=None):
+    if not store.is_relative_to(LOCAL):
+        raise ValueError("requires private storage")
+    plan = read_manifest(store, identity)
+    if (not isinstance(plan, dict) or set(plan) != {"schema", "files", "logical_bytes"}
+            or plan["schema"] != "lite-xl-inert-1" or not isinstance(plan["files"], dict)
+            or len(plan["files"]) > MAX_ENTRIES):
+        raise ValueError("invalid workspace snapshot")
+    files = plan["files"]
+    if (not all(workspace_name(name) for name in files)
+            or len({name.casefold() for name in files}) != len(files)):
+        raise ValueError("invalid workspace file names")
+    check_sizes(files, plan["logical_bytes"])
+    for item in files.values():
+        read_object(store / "objects", item)
+    if selected is not None:
+        if selected not in files:
+            raise ValueError("unknown workspace file")
+        return review_copy(store, identity, files[selected])
+    return {"snapshot": identity, "file_count": len(files), "logical_bytes": plan["logical_bytes"],
+            "retirement_authorized": False}
+
+
 def unique_keys(pairs):
     obj = {}
     for key, value in pairs:
@@ -193,13 +265,17 @@ def unique_keys(pairs):
     return obj
 
 
-def verified_plan(store, identity):
+def read_manifest(store, identity):
     if not re.fullmatch("[0-9a-f]{64}", identity):
         raise ValueError("expected a snapshot digest")
     data = stable_bytes(store / "manifests" / (identity + ".json"), MAX_FILE)
     if sha(data) != identity:
         raise ValueError("manifest digest mismatch")
-    return validate_plan(json.loads(data, object_pairs_hook=unique_keys))
+    return json.loads(data, object_pairs_hook=unique_keys)
+
+
+def verified_plan(store, identity):
+    return validate_plan(read_manifest(store, identity))
 
 
 def validate_plan(plan):
@@ -229,6 +305,11 @@ def validate_plan(plan):
                 parents.add(name)
     if not SCOPES.issubset(parents):
         raise ValueError("missing editor collections")
+    check_sizes(files, plan["logical_bytes"])
+    return plan
+
+
+def check_sizes(files, logical_bytes):
     total = 0
     for info in files.values():
         if (not isinstance(info, dict) or set(info) != {"bytes", "sha256"} or type(info["bytes"]) is not int
@@ -236,9 +317,8 @@ def validate_plan(plan):
                 or not re.fullmatch("[0-9a-f]{64}", info["sha256"])):
             raise ValueError("invalid snapshot entry")
         total += info["bytes"]
-    if type(plan["logical_bytes"]) is not int or total > MAX_BYTES or total != plan["logical_bytes"]:
+    if type(logical_bytes) is not int or total > MAX_BYTES or total != logical_bytes:
         raise ValueError("snapshot byte budget mismatch")
-    return plan
 
 
 def read_object(objects, info):
@@ -429,6 +509,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--scripts", type=Path)
+    mode.add_argument("--workspace-state", type=Path, help="preserve only offline Lite XL ws entries as inert bytes")
+    mode.add_argument("--verify-workspace", metavar="SNAPSHOT_SHA256", help="read back inert workspace objects")
+    parser.add_argument("--review-workspace", metavar="NAME", help="with --verify-workspace, review one item as .txt")
     mode.add_argument("--history", metavar="SNAPSHOT_SHA256",
                       help="validate archived versions and report counts without reading original files")
     parser.add_argument("--document", help="with --history, list version IDs and digests for one exact relative path")
@@ -448,6 +531,8 @@ if __name__ == "__main__":
     mode.add_argument("--rehearse", metavar="SNAPSHOT_SHA256",
                       help="temporarily reconstruct and verify one archive, without reading the source")
     args = parser.parse_args()
+    if args.review_workspace is not None and args.verify_workspace is None:
+        parser.error("--review-workspace requires --verify-workspace")
     if args.document is not None and args.history is None:
         parser.error("--document requires --history")
     if args.list_documents and (args.history is None or args.document is not None):
@@ -464,7 +549,11 @@ if __name__ == "__main__":
         parser.error("specify the workbench/scripts directory")
     try:
         store = LOCAL / "workbench-preserved"
-        if args.list_documents:
+        if args.workspace_state is not None:
+            result = preserve_workspace(args.workspace_state, store)
+        elif args.verify_workspace is not None:
+            result = check_workspace(store, args.verify_workspace, args.review_workspace)
+        elif args.list_documents:
             result = list_documents(store, args.history, offset=args.offset or 0,
                                     limit=50 if args.limit is None else args.limit)
         elif args.export_current:

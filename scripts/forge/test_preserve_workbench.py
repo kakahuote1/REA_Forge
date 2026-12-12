@@ -384,6 +384,61 @@ class PreservationTests(unittest.TestCase):
         self.assertEqual(dest.read_bytes(), b"private edits")
         self.assertEqual(self.doc.read_bytes(), b"live")
 
+    def test_workspace_state_is_inert_deduplicated_and_reviewable_without_source(self):
+        ws = self.src.parent / "lite-xl-user" / "ws"
+        ws.mkdir(parents=True)
+        raw = b'error("must never run")\x00\xff'
+        for name in ("sample-1", "文档-2"):
+            (ws / name).write_bytes(raw)
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected process")):
+            saved = api["preserve_workspace"](ws, self.out)
+            again = api["preserve_workspace"](ws, self.out)
+        self.assertEqual((saved["file_count"], saved["new_objects"], again["new_objects"]), (2, 1, 0))
+        self.assertNotIn("sample", json.dumps(saved))
+        self.assertFalse(saved["retirement_authorized"])
+        ws.rename(ws.with_name("offline"))
+        check = api["check_workspace"]
+        digest = saved["snapshot"]
+        self.assertEqual(check(self.out, digest)["logical_bytes"], 2 * len(raw))
+        reply = check(self.out, digest, "文档-2")
+        self.assertTrue(reply["review_copy"].endswith(".txt"))
+        self.assertEqual((self.out / reply["review_copy"]).read_bytes(), raw)
+        with self.assertRaises(ValueError):
+            check(self.out, digest, "../sample-1")
+        with self.assertRaises(ValueError):
+            api["verified_plan"](self.out, digest)
+        (self.out / "objects" / hashlib.sha256(raw).hexdigest()).write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            check(self.out, digest)
+
+    def test_workspace_state_rejects_wrong_location_and_unexpected_entries(self):
+        ws = self.src.parent / "lite-xl-user" / "ws"
+        ws.mkdir(parents=True)
+        publish = api["preserve_workspace"]
+        with self.assertRaises(ValueError):
+            publish(self.src, self.out)
+        (ws / "plugin.lua").write_bytes(b"skip")
+        with self.assertRaises(ValueError):
+            publish(ws, self.out)
+        self.assertFalse(self.out.exists())
+        (ws / "plugin.lua").unlink()
+        (ws / "folder-1").mkdir()
+        with self.assertRaises(ValueError):
+            publish(ws, self.out)
+
+    def test_workspace_state_does_not_publish_if_source_changes(self):
+        ws = self.src.parent / "lite-xl-user" / "ws"
+        ws.mkdir(parents=True)
+        doc = ws / "edit-1"
+        doc.write_bytes(b"draft")
+        def change(*args):
+            created = api["retain"](*args)
+            doc.write_bytes(b"new")
+            return created
+        with patch.dict(preserve.__globals__, retain=change), self.assertRaises(ValueError):
+            api["preserve_workspace"](ws, self.out)
+        self.assertFalse(list((self.out / "manifests").glob("*.json")))
+
     def test_reject_unstable_source_before_publishing(self):
         original = api["catalog"]
         def mutate(root, **options):
