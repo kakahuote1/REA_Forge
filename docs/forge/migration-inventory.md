@@ -65,6 +65,10 @@ workspace, a client registration or permission to retire the original.
 The command refuses redirected paths, hard-linked files, overlapping roots,
 oversized trees, broken history/draft references and changed sources. It reads
 each retained object back and repeats inventory before publishing the manifest.
+Publication, comparison, restore checks and version lookup share the same
+history validation: location, version ID, sizes, digests, duplicate JSON keys
+and both content representations must agree. Records missing these fields
+cannot establish recoverability. A failed check leaves old archives intact.
 Existing objects are never overwritten. After interruption, keep any unmatched
 object for inspection; only a verified manifest represents a complete snapshot.
 Each file is limited to 4 MiB, each tree to 32 MiB and 4096 entries. Unselected

@@ -114,31 +114,19 @@ def catalog(root, *, include_records=False):
 
 
 def validate_links(records, objects):
-    history = drafts = 0
+    drafts = 0
     for name, info in records.items():
         if name.startswith(".cas/sha256/") and name != ".cas/sha256/" + info["sha256"]:
             raise ValueError("misnamed content object")
-        if not name.startswith((".history/", ".journal/")) or not name.endswith(".json"):
+        if not name.startswith(".journal/") or not name.endswith(".json"):
             continue
-        meta = json.loads(stable_bytes(objects / info["sha256"], 256 * 1024))
-        if not isinstance(meta, dict):
-            raise ValueError("malformed editor metadata")
-        sidecar = name[:-5] + ".content"
-        if name.startswith(".journal/"):
-            drafts += 1
-            expected = meta.get("journal_sha256")
-            target = sidecar
-        else:
-            history += 1
-            expected = meta.get("cas_sha256")
-            if expected is None:
-                if sidecar not in records:
-                    raise ValueError("missing historical content")
-                continue
-            target = ".cas/sha256/" + str(expected)
-        if not isinstance(expected, str) or records.get(target, {}).get("sha256") != expected:
-            raise ValueError("history or draft content unavailable")
-    return history, drafts
+        meta = editor_metadata(objects, info)
+        sidecar = records.get(name[:-5] + ".content")
+        if not sidecar or meta.get("journal_sha256") != sidecar["sha256"]:
+            raise ValueError("draft content unavailable")
+        read_object(objects, sidecar)
+        drafts += 1
+    return len(verified_versions(records, objects)), drafts
 
 
 def retain(directory_path, name, data):
@@ -161,6 +149,10 @@ def preserve(source, output, *, include_records=False):
     if source.is_relative_to(output) or output.is_relative_to(source) or not output.is_relative_to(LOCAL):
         raise ValueError("requires separate private preservation storage")
     snapshot = catalog(source, include_records=include_records)
+    validate_plan(snapshot)
+    content = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
+    if len(content) > MAX_FILE:
+        raise ValueError("oversized snapshot manifest")
     directory(output, create=True)
     objects, manifests = output / "objects", output / "manifests"
     for store in (objects, manifests):
@@ -177,7 +169,6 @@ def preserve(source, output, *, include_records=False):
     history, drafts = validate_links(records, objects)
     if catalog(source, include_records=include_records) != snapshot:
         raise ValueError("source tree changed; no manifest published")
-    content = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
     identity = sha(content)
     retain(manifests, identity + ".json", content)
     return {"snapshot": identity, "file_count": len(records), "logical_bytes": snapshot["logical_bytes"],
@@ -202,7 +193,10 @@ def verified_plan(store, identity):
     data = stable_bytes(store / "manifests" / (identity + ".json"), MAX_FILE)
     if sha(data) != identity:
         raise ValueError("manifest digest mismatch")
-    plan = json.loads(data, object_pairs_hook=unique_keys)
+    return validate_plan(json.loads(data, object_pairs_hook=unique_keys))
+
+
+def validate_plan(plan):
     if (not isinstance(plan, dict) or set(plan) != {"schema", "directories", "files", "omitted", "logical_bytes"}
             or type(plan["schema"]) is not int or plan["schema"] != 1
             or not isinstance(plan["files"], dict) or not isinstance(plan["directories"], list)
@@ -248,20 +242,22 @@ def read_object(objects, info):
     return body
 
 
-def history_index(store, identity):
-    """Read-only lookup table. Metadata never selects any filesystem path."""
-    plan = verified_plan(store, identity)
-    files = plan["files"]
-    objects = store / "objects"
+def editor_metadata(objects, info):
+    if info["bytes"] > 256 * 1024:
+        raise ValueError("oversized editor record")
+    meta = json.loads(read_object(objects, info), object_pairs_hook=unique_keys)
+    if not isinstance(meta, dict):
+        raise ValueError("invalid editor metadata")
+    return meta
+
+
+def verified_versions(files, objects):
+    """One rule for publication, lookup, comparisons and restore checks."""
     rows, unique = [], set()
     for name, info in files.items():
         if not name.startswith(".history/") or not name.endswith(".json"):
             continue
-        if info["bytes"] > 256 * 1024:
-            raise ValueError("oversized editor history record")
-        meta = json.loads(read_object(objects, info), object_pairs_hook=unique_keys)
-        if not isinstance(meta, dict):
-            raise ValueError("invalid history metadata")
+        meta = editor_metadata(objects, info)
         path, version = meta.get("relative_path"), meta.get("history_id")
         digest, size = meta.get("sha256"), meta.get("size")
         if (not isinstance(path, str) or not isinstance(version, str) or not version
@@ -284,7 +280,7 @@ def history_index(store, identity):
 
 
 def inspect_history(store, identity, file=None):
-    rows = history_index(store, identity)
+    rows = verified_versions(verified_plan(store, identity)["files"], store / "objects")
     if file is not None:
         entries = [{k: row[k] for k in ("version", "bytes", "sha256")} for row in rows if row["file"] == file]
         if not entries:

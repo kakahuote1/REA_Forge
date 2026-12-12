@@ -28,7 +28,11 @@ class PreservationTests(unittest.TestCase):
         self.cas = self.src / ".cas" / "sha256" / self.hash
         self.cas.parent.mkdir()
         self.cas.write_bytes(b"first")
-        (self.src / ".history" / "one.json").write_text(json.dumps({"cas_sha256": self.hash}))
+        self.doc_history = self.src / ".history" / "projects" / "草稿.md"
+        self.doc_history.mkdir(parents=True)
+        self.base = {"relative_path": "projects/草稿.md", "history_id": "one",
+                     "sha256": self.hash, "size": 5, "cas_sha256": self.hash}
+        (self.doc_history / "one.json").write_text(json.dumps(self.base))
 
     def run_copy(self):
         with patch("subprocess.Popen", side_effect=AssertionError("unexpected process")):
@@ -57,10 +61,12 @@ class PreservationTests(unittest.TestCase):
         self.assertEqual(obj.read_bytes(), b"tampered")
 
     def test_draft_and_legacy_history_require_their_own_content(self):
-        (self.src / ".history" / "two.json").write_text("{}")
+        legacy = {"relative_path": "projects/草稿.md", "history_id": "two", "size": 8,
+                  "sha256": hashlib.sha256(b"original").hexdigest()}
+        (self.doc_history / "two.json").write_text(json.dumps(legacy))
         with self.assertRaises(ValueError):
             self.run_copy()
-        (self.src / ".history" / "two.content").write_bytes(b"original")
+        (self.doc_history / "two.content").write_bytes(b"original")
         (self.src / ".journal" / "draft.json").write_text(json.dumps({"journal_sha256": self.hash}))
         (self.src / ".journal" / "draft.content").write_bytes(b"later")
         with self.assertRaises(ValueError):
@@ -181,7 +187,7 @@ class PreservationTests(unittest.TestCase):
         self.assertFalse(exact["retirement_authorized"])
         self.doc.write_bytes(b"later")
         (self.src / "common" / "new.md").write_bytes(b"first")
-        (self.src / ".history" / "one.json").unlink()
+        (self.doc_history / "one.json").unlink()
         (self.src / "projects" / "new").mkdir()
         (self.src / ".imports").mkdir()
         change = compare()
@@ -213,12 +219,48 @@ class PreservationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "object content"):
             api["compare"](self.src, self.out, snapshot)
 
+    def test_publish_rejects_unrecoverable_metadata_without_replacing_previous_manifest(self):
+        good = self.run_copy()["snapshot"]
+        manifest = self.out / "manifests" / (good + ".json")
+        previous = manifest.read_bytes()
+        record = self.doc_history / "one.json"
+        original = json.dumps(self.base)
+        for bad in [original.replace('"size": 5', '"size": 4'),
+                    original.replace('"one"', '"two"'),
+                    original[:-1] + ', "size": 5}', "{}", "[]"]:
+            record.write_text(bad)
+            with self.assertRaises(ValueError):
+                self.run_copy()
+        record.write_text(original)
+        (self.doc_history / "one.content").write_bytes(b"other")
+        with self.assertRaises(ValueError):
+            self.run_copy()
+        self.assertEqual(list(manifest.parent.iterdir()), [manifest])
+        self.assertEqual(manifest.read_bytes(), previous)
+        self.assertEqual(api["inspect_history"](self.out, good)["history"], 1)
+
+    def test_earlier_bad_history_is_rejected_by_lookup_compare_and_rehearsal(self):
+        identity = self.run_copy()["snapshot"]
+        directory = self.out / "manifests"
+        plan = json.loads((directory / (identity + ".json")).read_bytes())
+        changed = json.dumps({**self.base, "size": 6}).encode()
+        digest = hashlib.sha256(changed).hexdigest()
+        (self.out / "objects" / digest).write_bytes(changed)
+        plan["files"][".history/projects/草稿.md/one.json"] = {"sha256": digest, "bytes": len(changed)}
+        manifest = json.dumps(plan).encode()
+        broken = hashlib.sha256(manifest).hexdigest()
+        (directory / (broken + ".json")).write_bytes(manifest)
+        for operation, args in [("rehearse", (self.out, broken, self.root)),
+                                ("compare", (self.src, self.out, broken)),
+                                ("inspect_history", (self.out, broken))]:
+            with self.subTest(operation=operation), self.assertRaisesRegex(ValueError, "content or size"):
+                api[operation](*args)
+        self.assertEqual((directory / (broken + ".json")).read_bytes(), manifest)
+
     def test_history_matches_exact_document_without_reopening_source(self):
-        history = self.src / ".history"
-        (history / "one.json").unlink()
         doc = "projects/草稿.md"
-        folder = history / doc
-        folder.mkdir(parents=True)
+        folder = self.doc_history
+        (folder / "one.json").unlink()
         base = {"relative_path": doc, "sha256": self.hash, "size": 5}
         (folder / "v1.json").write_text(json.dumps({**base, "history_id": "v1"}))
         (folder / "v1.content").write_bytes(b"first")
@@ -233,7 +275,7 @@ class PreservationTests(unittest.TestCase):
             with self.subTest(field=field):
                 (folder / "v2.json").write_text(json.dumps({**record, field: bad}))
                 with self.assertRaises(ValueError):
-                    inspect(self.out, self.run_copy()["snapshot"])
+                    self.run_copy()
 
         self.src.rename(self.root / "offline")
         result = inspect(self.out, identity, doc)
@@ -245,11 +287,9 @@ class PreservationTests(unittest.TestCase):
             inspect(self.out, identity)
 
     def test_export_one_version_offline_is_inert_and_never_overwrites(self):
-        history = self.src / ".history"
-        (history / "one.json").unlink()
         doc = "projects/草稿.md"
-        folder = history / doc
-        folder.mkdir(parents=True)
+        folder = self.doc_history
+        (folder / "one.json").unlink()
         old = "原稿\r\n".encode("utf8")
         previous = {"relative_path": doc, "sha256": hashlib.sha256(old).hexdigest(),
                     "size": len(old), "history_id": "v1"}
