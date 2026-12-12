@@ -63,3 +63,95 @@ it("close during external confirmation revokes authority before the management w
   const rejected = expect(pending).rejects.toThrow("closed"); await owner.close(); accept(); await rejected;
   expect(port.applyOne).not.toHaveBeenCalled();
 });
+
+it("binds the intent before the first await and rejects expired final inspections", async () => {
+  const { port, owner, expire } = fixture();
+  const borrowed = { ...intent };
+  const pending = owner.prepare(borrowed);
+  borrowed.operation = "create_snapshot";
+  const prepared = await pending;
+  expect(prepared.intent.operation).toBe("delete_snapshot");
+  expect(prepared.requiresConfirmation).toBe(true);
+  vi.mocked(port.inspect).mockImplementationOnce(async () => {
+    expire();
+    return structuredClone(observed);
+  });
+  await expect(owner.execute(prepared.proposalId, confirmed)).rejects.toThrow("expired");
+  expect(port.applyOne).not.toHaveBeenCalled();
+  await owner.close();
+});
+
+it("requires a known protection state and a fresh single-object authorization", async () => {
+  const { port, owner } = fixture();
+  vi.mocked(port.inspect).mockResolvedValueOnce({
+    ...observed, protected: undefined as unknown as boolean,
+  });
+  await expect(owner.prepare(intent)).rejects.toThrow("exact stable");
+  for (const value of [" ", "one\ntwo", "*", "  name"]) {
+    await expect(owner.prepare({ ...intent, objectName: value })).rejects.toThrow("one exact");
+  }
+  await expect(owner.prepare({ ...intent, purpose: "before_toolchain_change" })).rejects.toThrow();
+  await expect(owner.prepare({ ...intent, operation: "revert_snapshot", purpose: "before_risky_change" })).rejects.toThrow();
+  expect(port.applyOne).not.toHaveBeenCalled();
+  await owner.close();
+});
+
+it("never passes stale queued authority to a second confirmation or a writer", async () => {
+  const { port, owner } = fixture();
+  const one = await owner.prepare(intent);
+  const two = await owner.prepare(intent);
+  const prompt = vi.fn(async () => ({ action: "accept" as const, typedTarget: intent.objectName }));
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  vi.mocked(port.applyOne).mockImplementationOnce(async () => {
+    await held;
+    return { applied: false };
+  });
+  const first = owner.execute(one.proposalId, { confirm: prompt });
+  const second = owner.execute(two.proposalId, { confirm: prompt });
+  const rejected = Promise.all([
+    expect(first).rejects.toThrow("postflight"),
+    expect(second).rejects.toThrow("latched"),
+  ]);
+  await vi.waitFor(() => expect(port.applyOne).toHaveBeenCalledTimes(1));
+  release();
+  await rejected;
+  expect(prompt).toHaveBeenCalledTimes(1);
+  expect(port.applyOne).toHaveBeenCalledTimes(1);
+  await owner.close();
+});
+
+it("drains an in-flight inspection before transport close and shares concurrent close", async () => {
+  const { port, owner } = fixture();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  vi.mocked(port.inspect).mockImplementationOnce(async () => {
+    await held;
+    return structuredClone(observed);
+  });
+  const result = expect(owner.prepare(intent)).rejects.toThrow("closed");
+  const stopping = [owner.close(), owner.close()];
+  await Promise.resolve();
+  expect(port.close).not.toHaveBeenCalled();
+  release();
+  await Promise.all([...stopping, result]);
+  expect(port.close).toHaveBeenCalledTimes(1);
+});
+
+it("does not let concurrent inspections exceed the proposal limit", async () => {
+  const { owner, port } = fixture();
+  const batch = await Promise.allSettled(Array.from({ length: 65 }, () => owner.prepare(intent)));
+  expect(batch.filter(({ status }) => status === "fulfilled")).toHaveLength(64);
+  expect(port.inspect).toHaveBeenCalledTimes(64);
+  await owner.close();
+});
+
+it("keeps cleanup ownership when closing fails and allows only a cleanup retry", async () => {
+  const { port, owner } = fixture();
+  vi.mocked(port.close).mockRejectedValueOnce(new Error("cleanup incomplete"));
+  await expect(owner.close()).rejects.toThrow("cleanup incomplete");
+  await expect(owner.prepare(intent)).rejects.toThrow("closed");
+  await owner.close();
+  await owner.close();
+  expect(port.close).toHaveBeenCalledTimes(2);
+});

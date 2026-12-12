@@ -71,19 +71,19 @@ const NEEDS_CONFIRMATION = new Set<EnvironmentManagementOperation>([
   "reset_instance",
   "restore_instance",
 ]);
-const PURPOSES = new Set([
-  "before_risky_change",
-  "before_untrusted_execution",
-  "before_toolchain_change",
-  "recovery_checkpoint",
-  "rollback_recovery",
-  "explicit_cleanup",
+const PURPOSES = new Map<EnvironmentManagementOperation, readonly EnvironmentManagementIntent["purpose"][]>([
+  ["create_snapshot", ["before_risky_change", "before_untrusted_execution",
+    "before_toolchain_change", "recovery_checkpoint"]],
+  ["revert_snapshot", ["rollback_recovery"]],
+  ["delete_snapshot", ["explicit_cleanup"]],
+  ["delete_instance", ["explicit_cleanup"]],
+  ["reset_instance", ["explicit_cleanup", "rollback_recovery"]],
+  ["restore_instance", ["rollback_recovery"]],
 ]);
-const OPERATIONS = new Set<EnvironmentManagementOperation>([
-  "create_snapshot",
-  "revert_snapshot",
-  ...NEEDS_CONFIRMATION,
-]);
+
+const exactName = (value: string) =>
+  typeof value === "string" && value.length > 0 && value.trim() === value &&
+  !/[\p{Cc}\p{Cf}*?]/u.test(value);
 
 /** Shared application boundary for one-shot confirmed, serialized management. */
 export class EnvironmentManagement {
@@ -91,21 +91,25 @@ export class EnvironmentManagement {
   #turn: Promise<void> = Promise.resolve();
   #closed = false;
   #incident = false;
+  #closing: Promise<void> | undefined;
+  #preparing = 0;
+  readonly #pending = new Set<Promise<unknown>>();
   constructor(
     private readonly transport: EnvironmentManagementPort,
     private readonly now: () => number = Date.now,
   ) {}
 
   async prepare(
-    intent: EnvironmentManagementIntent,
+    input: EnvironmentManagementIntent,
     signal?: AbortSignal,
   ): Promise<PreparedEnvironmentManagement> {
     this.#active(signal);
+    const intent = Object.freeze(structuredClone(input));
     if (
-      !OPERATIONS.has(intent.operation) ||
-      !PURPOSES.has(intent.purpose) ||
-      !intent.targetId ||
-      !intent.objectName ||
+      !PURPOSES.get(intent.operation)?.includes(intent.purpose) ||
+      !exactName(intent.targetId) ||
+      !exactName(intent.objectName) ||
+      typeof intent.necessity !== "string" ||
       intent.necessity.trim().length < 16
     )
       throw unavailable(
@@ -124,22 +128,28 @@ export class EnvironmentManagement {
       );
     for (const [id, proposal] of this.#proposals)
       if (proposal.expiresAt <= this.now()) this.#proposals.delete(id);
-    if (this.#proposals.size >= 64)
+    if (this.#proposals.size + this.#preparing >= 64)
       throw unavailable(
         "Too many pending management proposals; close or expire existing proposals",
       );
-    const preflight = await this.transport.inspect(intent, signal);
+    this.#preparing++;
+    let preflight: ManagementPreflight;
+    try {
+      preflight = await this.#observe(intent, signal);
+    } finally {
+      this.#preparing--;
+    }
     this.#active(signal);
     this.#admit(intent, preflight);
     const proposal = Object.freeze({
       proposalId: randomUUID(),
-      intent: Object.freeze(structuredClone(intent)),
-      preflight: Object.freeze(structuredClone(preflight)),
+      intent,
+      preflight,
       expiresAt: this.now() + 10 * 60 * 1000,
       requiresConfirmation: NEEDS_CONFIRMATION.has(intent.operation),
     });
     this.#proposals.set(proposal.proposalId, proposal);
-    return proposal;
+    return structuredClone(proposal);
   }
 
   async execute(
@@ -149,25 +159,12 @@ export class EnvironmentManagement {
   ): Promise<JsonObject> {
     this.#active(signal);
     const proposal = this.#proposals.get(proposalId);
-    if (!proposal || proposal.expiresAt <= this.now())
+    if (!proposal)
       throw unavailable("Management proposal is unknown, consumed or expired");
     // Consume before awaiting UI or a queue: cancellation/replay never reuses approval.
     this.#proposals.delete(proposalId);
-    if (proposal.requiresConfirmation) {
-      if (!confirmation)
-        throw unavailable(
-          "A separate trusted client-input confirmation is required; tool parameters cannot supply it",
-        );
-      const response = await confirmation.confirm(proposal, signal);
-      this.#active(signal);
-      if (
-        response.action !== "accept" ||
-        response.typedTarget !== proposal.preflight.objectName
-      )
-        throw unavailable(
-          "The exact preflighted object was not separately confirmed by the user",
-        );
-    }
+    // The human prompt and the write are one serialized turn. No pending
+    // response can authorize an operation after another turn reports an incident.
     const previous = this.#turn;
     let release!: () => void;
     this.#turn = new Promise<void>((resolve) => {
@@ -175,13 +172,24 @@ export class EnvironmentManagement {
     });
     await previous;
     try {
-      this.#active(signal);
-      if (proposal.expiresAt <= this.now())
-        throw unavailable(
-          "Management proposal expired while awaiting its turn",
-        );
-      const current = await this.transport.inspect(proposal.intent, signal);
-      this.#active(signal);
+      this.#current(proposal, signal);
+      if (proposal.requiresConfirmation) {
+        if (!confirmation)
+          throw unavailable(
+            "A separate trusted client-input confirmation is required; tool parameters cannot supply it",
+          );
+        const response = await confirmation.confirm(structuredClone(proposal), signal);
+        this.#current(proposal, signal);
+        if (
+          response.action !== "accept" ||
+          response.typedTarget !== proposal.preflight.objectName
+        )
+          throw unavailable(
+            "The exact preflighted object was not separately confirmed by the user",
+          );
+      }
+      const current = await this.#observe(proposal.intent, signal);
+      this.#current(proposal, signal);
       this.#admit(proposal.intent, current);
       if (current.generation !== proposal.preflight.generation)
         throw unavailable(
@@ -190,7 +198,12 @@ export class EnvironmentManagement {
       try {
         // The port rechecks under its OS lock, journals pending before mutation,
         // performs exactly one command, and verifies the actual postflight.
-        return await this.transport.applyOne(proposal.intent, current, signal);
+        const receipt = await this.#own(
+          this.transport.applyOne(proposal.intent, current, signal),
+        );
+        if (receipt.applied !== true)
+          throw unavailable("Management postflight did not confirm the requested operation");
+        return receipt;
       } catch (cause) {
         this.#incident = true;
         this.#proposals.clear();
@@ -204,11 +217,38 @@ export class EnvironmentManagement {
   discard(proposalId: string): void {
     this.#proposals.delete(proposalId);
   }
-  async close(): Promise<void> {
+  close(): Promise<void> {
     this.#closed = true;
     this.#proposals.clear();
-    await this.#turn;
-    await this.transport.close();
+    // A human prompt may still be open. It has no transport lease and cannot
+    // pass #current after closure. Drain just the actual transport owners.
+    this.#closing ??= Promise.allSettled(this.#pending)
+      .then(() => this.transport.close())
+      .catch((cause: unknown) => {
+        this.#closing = undefined;
+        throw cause;
+      });
+    return this.#closing;
+  }
+
+  async #own<T>(operation: Promise<T>): Promise<T> {
+    this.#pending.add(operation);
+    try {
+      return await operation;
+    } finally {
+      this.#pending.delete(operation);
+    }
+  }
+
+  async #observe(intent: EnvironmentManagementIntent, signal?: AbortSignal) {
+    const result = await this.#own(this.transport.inspect(intent, signal));
+    return Object.freeze(structuredClone(result));
+  }
+
+  #current(proposal: PreparedEnvironmentManagement, signal?: AbortSignal): void {
+    this.#active(signal);
+    if (!(this.now() < proposal.expiresAt))
+      throw unavailable("Management proposal expired while awaiting its turn");
   }
   #active(signal?: AbortSignal): void {
     if (signal?.aborted)
@@ -225,7 +265,9 @@ export class EnvironmentManagement {
     observed: ManagementPreflight,
   ): void {
     if (
-      !observed.ready ||
+      observed.ready !== true ||
+      typeof observed.protected !== "boolean" ||
+      typeof observed.generation !== "string" ||
       observed.targetId !== intent.targetId ||
       observed.objectName !== intent.objectName ||
       !/^[a-f0-9]{64}$/u.test(observed.generation)
@@ -233,13 +275,7 @@ export class EnvironmentManagement {
       throw unavailable(
         "Preflight did not establish the exact stable target/object and generation",
       );
-    if (
-      observed.protected &&
-      (intent.operation === "delete_snapshot" ||
-        intent.operation === "delete_instance" ||
-        intent.operation === "reset_instance" ||
-        intent.operation === "restore_instance")
-    )
+    if (observed.protected && NEEDS_CONFIRMATION.has(intent.operation))
       throw unavailable(
         "The protected baseline or instance is never a destructive candidate",
       );
