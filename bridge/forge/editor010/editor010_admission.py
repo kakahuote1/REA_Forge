@@ -63,6 +63,7 @@ class EditorAdmission:
     def input_file(self, value: str | Path) -> AdmittedFile:
         self.policy.require_local_path(value)
         path = Path(value).resolve(strict=True)
+        self.policy.require_local_path(path)
         self._require_re_file(path, _MAX_INPUT_BYTES, "input")
         return AdmittedFile(path=path, sha256=self._sha256(path), size_bytes=path.stat().st_size, is_pe=self._is_pe(path))
 

@@ -26,6 +26,7 @@ from .configuration import PRIVATE_ROOT
 _DATA_ROOT = PRIVATE_ROOT
 _WORK_ROOT = _DATA_ROOT / "work" / "010editor"
 _MAX_RANGE_BYTES = 1024 * 1024
+_READ_BLOCK = 128 * 1024
 _MAX_SEARCH_HITS = 4096
 _MAX_EDIT_BYTES = 1024 * 1024
 _NATIVE_TIMEOUT_SECONDS = 35
@@ -106,35 +107,59 @@ class Editor010Bridge:
             raise EditorBridgeError("working-copy identity mismatch")
         return self._receipt(session, {"relationship": "working_copy_of", "original": source.record(), "working_copy": copied.record()})
 
-    def read_range(self, session_id: str, input_path: str | Path, offset: int, length: int) -> dict[str, Any]:
-        session = self._session(session_id)
-        source = self._admit_session_file(session, input_path)
+    @staticmethod
+    def _snapshot_blocks(source: AdmittedFile):
+        """Consume to EOF before publishing a result, even after the last wanted byte."""
+        digest = hashlib.sha256()
+        with source.path.open("rb") as handle:
+            position = 0
+            while position < source.size_bytes:
+                block = handle.read(min(_READ_BLOCK, source.size_bytes - position))
+                if not block:
+                    raise EditorBridgeError("selected file shrank during the read")
+                digest.update(block)
+                yield position, block
+                position += len(block)
+            if handle.read(1) or digest.hexdigest() != source.sha256:
+                raise EditorBridgeError("selected file changed during the read")
+
+    def read_range(self, source: AdmittedFile, offset: int, length: int) -> dict[str, Any]:
         if isinstance(offset, bool) or isinstance(length, bool) or not isinstance(offset, int) or not isinstance(length, int) or offset < 0 or not 0 <= length <= _MAX_RANGE_BYTES or offset + length > source.size_bytes:
             raise ValueError("range is outside the admitted file")
-        with source.path.open("rb") as handle:
-            handle.seek(offset)
-            data = handle.read(length)
-        return self._receipt(session, {"input": source.record(), "offset": offset, "length": length, "hex": data.hex(), "ascii": data.decode("utf-8", errors="replace")})
+        data = bytearray()
+        for position, block in self._snapshot_blocks(source):
+            begin = max(position, offset)
+            end = min(position + len(block), offset + length)
+            if begin < end:
+                data.extend(block[begin - position:end - position])
+        return {"input": source.record(), "offset": offset, "length": length,
+                "hex": data.hex(), "ascii": data.decode("utf-8", errors="replace")}
 
-    def search_hex(self, session_id: str, input_path: str | Path, needle_hex: str) -> dict[str, Any]:
-        session = self._session(session_id)
-        source = self._admit_session_file(session, input_path)
+    def search_hex(self, source: AdmittedFile, needle_hex: str) -> dict[str, Any]:
         try:
             needle = bytes.fromhex(needle_hex)
         except ValueError as error:
             raise ValueError("needle_hex must be even-length hexadecimal") from error
         if not needle or len(needle) > 4096:
             raise ValueError("needle_hex must contain from 1 through 4096 bytes")
-        data = source.path.read_bytes()
         hits: list[int] = []
-        cursor = 0
-        while len(hits) < _MAX_SEARCH_HITS:
-            cursor = data.find(needle, cursor)
-            if cursor < 0:
-                break
-            hits.append(cursor)
-            cursor += 1
-        return self._receipt(session, {"input": source.record(), "needle_hex": needle.hex(), "offsets": hits, "truncated": cursor >= 0})
+        tail = b""
+        truncated = False
+        for position, block in self._snapshot_blocks(source):
+            if truncated:
+                continue
+            data = tail + block
+            cursor = 0
+            while (cursor := data.find(needle, cursor)) >= 0:
+                if len(hits) == _MAX_SEARCH_HITS:
+                    truncated = True
+                    break
+                hits.append(position - len(tail) + cursor)
+                cursor += 1
+            # A match entirely in the tail is impossible. Keep overlapping hits.
+            tail = data[-(len(needle) - 1):] if len(needle) > 1 else b""
+        return {"input": source.record(), "needle_hex": needle.hex(),
+                "offsets": hits, "truncated": truncated}
 
     def compare(self, session_id: str, left_path: str | Path, right_path: str | Path) -> dict[str, Any]:
         session = self._session(session_id)

@@ -64,6 +64,15 @@ parameters and limitations. Retained outputs and backups live under ignored
 Do not delete retained workspaces while downstream edits or backups depend on
 them. PE mutation belongs to the separate IDA workflow.
 
+Range reads and exact searches copy only bounded blocks into memory. They
+retain no per-query input file or session directory. For these two queries,
+`workspace` names the editor's parent directory, not a disposable directory,
+and `result.input` identifies the admitted source. The complete streamed digest
+must match the selected input, even when a page is full. A file can therefore
+still incur full reads. Results include overlapping matches and report truncation
+only if there is another match past the limit. Native comparisons, templates,
+edits and backups keep their existing per-session storage.
+
 Static asset filtering is not an OS sandbox or a promise to execute arbitrary
 third-party scripts safely. The host adapter never executes the analyzed file.
 The helper has a 55-second owner deadline; native 010 calls have a 35-second

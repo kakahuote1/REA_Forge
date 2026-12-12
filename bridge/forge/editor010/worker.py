@@ -23,6 +23,19 @@ def execute(operation: str, values: dict) -> dict:
     if operation not in OPERATIONS:
         raise ValueError("unknown binary-editor operation")
     bridge = Editor010Bridge()
+    if operation in {"forge_read_binary_bytes", "forge_search_binary_bytes"}:
+        # Only these two pure queries use in-memory blocks. All native operations
+        # and mutations still require their own private session and working copy.
+        path = values["path"]
+        source = bridge.admission.input_file(path)
+        if operation == "forge_read_binary_bytes":
+            payload = bridge.read_range(source, values["offset"], values["length"])
+        else:
+            payload = bridge.search_hex(source, values["needle_hex"])
+        if bridge.admission.input_file(path) != source:
+            raise ValueError("selected original changed during the transaction")
+        return {"operation": operation, "target": source.record(), "result": payload,
+                "workspace": str(bridge.workspace_root), "sample_execution": False, "network_used": False}
     opened = bridge.open_session()
     session_id = opened["session_id"]
     target = None
@@ -45,11 +58,7 @@ def execute(operation: str, values: dict) -> dict:
             if target is None:
                 raise ValueError("this operation requires a selected input file")
             copied = bridge.create_working_copy(session_id, path)["payload"]["working_copy"]["path"]
-            if operation == "forge_read_binary_bytes":
-                result = bridge.read_range(session_id, copied, values["offset"], values["length"])
-            elif operation == "forge_search_binary_bytes":
-                result = bridge.search_hex(session_id, copied, values["needle_hex"])
-            elif operation == "forge_compare_binary_files":
+            if operation == "forge_compare_binary_files":
                 right = bridge.create_working_copy(session_id, values["right_path"])["payload"]["working_copy"]["path"]
                 result = bridge.compare(session_id, copied, right)
             elif operation == "forge_edit_binary_copy":
