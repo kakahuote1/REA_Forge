@@ -8,6 +8,10 @@ or contribution boundaries.
 
 ## Integration boundaries
 
+- Deliver Forge to agents through REA's shared CLI and MCP services. Do not
+  ship a separate desktop client. Keep script archives, version history and
+  recovery checks usable without a graphical session.
+
 - Preserve existing upstream operation names, effects, target identity,
   Evidence contracts, and read-only provider behavior.
 - Add distinct typed contracts for additional analysis and derived-artifact

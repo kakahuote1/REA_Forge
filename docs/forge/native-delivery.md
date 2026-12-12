@@ -1,6 +1,6 @@
 # Native integration and delivery
 
-See the [Chinese operator quick reference](operator-zh.md) for the entry point,
+See the [Chinese agent quick reference](operator-zh.md) for the entry point,
 representative file workflows, and explicitly incomplete groups.
 
 This fork extends REA's existing composition, contracts, application services,
@@ -32,15 +32,14 @@ uses a thin provider/port implementation and shared CLI/MCP workflow.
 | G12 | Guest debugger launch/attach, break/step/registers/memory, symbols and dumps | Existing x64dbg/WinDbg integration and REA ownership primitives | Do not close or kill borrowed user sessions |
 | G13 | Named emulator instances, controlled lifecycle, root/ADB preparation and APK install | REA ADB operations and existing LDPlayer API code | Explicit selected instance; destructive actions need separate confirmation |
 | G14 | Frida device/process selection, attach/spawn, JS/TS load/reload/messages/RPC and recovery | REA instrumentation ports and existing 16.5.2 client/server chain | Keep incompatible binding versions separate; no implicit target installation |
-| G15 | Classic GUI/CA control, capture start/stop, chosen traffic sources, recovery and SAZ readback | Existing Fiddler Classic plugin; REA capture Evidence | Host traffic off by default; requested capture and current readiness are different facts |
+| G15 | Classic backend and CA control, capture start/stop, chosen traffic sources, recovery and SAZ readback | Existing Fiddler Classic plugin; REA capture Evidence | Host traffic off by default; requested capture and current readiness are different facts |
 | G16 | Recorded PCAP/TLS/fields/streams/objects, HAR/SAZ, existing Apipost documents | REA capture readers and existing platform-specific adapters | No implicit live capture or remote requests |
 | G17 | Explicit-process observations and scan findings | Existing System Informer, Hollows Hunter/PE-sieve; G12 WinDbg | Read-only scope; no silent driver installation or process-wide cleanup |
 | G18 | Explicitly inventoried DudeSuite/Yakit request, session or traffic APIs | Actual installed interfaces, only where established | Opening a GUI is not a functional MCP adapter; absent interfaces remain unresolved |
 
-The human editor remains a separate delivery consumer of these same services:
-top instance/app/PID selection, file tree and editor, session controls, bottom
-output, and a separate Fiddler panel. Its actual interaction and restart paths
-require acceptance; backend tests do not establish GUI readiness.
+The only Forge client in scope is an agent using the shared CLI/MCP services.
+Acceptance checks actual client discovery, calls and readback. Keep document
+recovery independent of the client and retain per-operation approvals.
 
 ## Scope-qualified exceptions
 
@@ -82,6 +81,6 @@ its affected boundary. All commands need real deadlines, hidden subprocesses,
 bounded diagnostics and retained ownership when cleanup cannot be confirmed.
 
 Final publication additionally requires actual client discovery and calls,
-human GUI interaction, independent launch without the old framework, and
+independent launch without the old framework, and
 verified retained data before retiring any superseded directory. A catalog,
 registration file, historical pass or successful build is not that proof.

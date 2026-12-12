@@ -41,7 +41,7 @@ output and backup identities. They do not borrow/save/close a human GUI or run
 the input as a program. Their current native receipts cover originals, actual
 readback, cancellation and owned cleanup. The bundled
 `references/shared-ownership.md` defines the same ownership rules for future
-guest and frontend integrations: borrowed user sessions stay intact, persisted
+guest and agent integrations: borrowed user sessions stay intact, persisted
 intent is distinct from observed readiness, and important destructive management
 still requires individual confirmation. This guidance does not itself implement
 the later host/guest enforcement or certify an unintegrated persistent service.

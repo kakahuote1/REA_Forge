@@ -101,7 +101,7 @@ missing-engine isolation and owned cleanup passed. Source292unique checks,
 type validation and a23.531second production build passed; lint had no errors
 and retained scoped style/complexity warnings. CPU/peak memory were unmeasured.
 Catalog301/Forge81 is not proof of current Codex activation. Guest dynamic
-debugging, human workbench migration and retirement remain separate.
+debugging and retirement remain separate.
 
 ## System observations, 2026-10-25
 
@@ -122,7 +122,7 @@ The main workflow took9.850seconds; affected tails3.315/2.261seconds reused
 digest-checked outputs. Source163unique checks and type validation passed;
 build20.703seconds, lint no errors/one standard parameter warning. CPU/peak
 family memory were not measured. Catalog290/Forge70 does not establish daily
-client activation; guest debugging and human GUI delivery remain separate.
+client activation; guest debugging remains separate.
 
 ## PE/UPX host subset, 2026-10-25
 
@@ -361,7 +361,7 @@ No GUI, device, VM, proxy capture or user client configuration was changed.
 
 This verifies the configuration/discovery work package, not daily Codex
 activation, the remaining host/guest execution policy, new engine migrations,
-human-workbench delivery, or old-framework retirement. Earlier group limitations
+or old-framework retirement. Earlier group limitations
 below still apply. Machine-local receipts remain private.
 
 ## Earlier static-engine verification
@@ -426,6 +426,6 @@ only after receipt/full-artifact hash checks. Final affected tail7.630seconds;
 CPU and peak process-family memory were not measured.
 
 The group added8 operations; the observed catalog285/Forge65 is not proof of
-daily Codex activation. Optional Linux engines/assembler prerequisites, guest
-runtime and human workbench remain separately tracked. No target, GUI, device,
+daily Codex activation. Optional Linux engines, assembler prerequisites and
+guest runtime remain separately tracked. No target, GUI, device,
 trust store or operator configuration was changed.

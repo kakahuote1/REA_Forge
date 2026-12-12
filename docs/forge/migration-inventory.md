@@ -53,25 +53,18 @@ counts to obtain release totals. A zero-row group has no legacy release rows,
 not necessarily no work or evidence. A mapping mismatch requires review;
 no group passes from these counts alone.
 
-## Preserve human editor data separately
+## Verify archived documents from the CLI
 
-Lite XL can load and consume a saved workspace as executable Lua. Keep this
-state separate from the script library. With the editor closed, run
-`python -B -I scripts/forge/preserve-workbench.py --workspace-state <absolute-workbench/lite-xl-user/ws>`.
-This reads only direct, regular workspace files named `<project>-<number>`,
-uses the same private object store, and emits a distinct manifest digest.
-It does not execute the bytes, open referenced files or activate the state.
-
-Use `--verify-workspace <digest>` instead of the source option to verify
-all of those archived objects without the original directory. To inspect
-a known file, append `--review-workspace <exact-basename>`. This creates a
-non-overwriting, digest-named `.txt` in the private review directory.
-Review as data only. Never copy it into the editor's active `ws` directory.
+Treat legacy workspace objects as private, inert data. The CLI can verify
+the archive without the original installation. Use
+`python -B -I scripts/forge/preserve-workbench.py --verify-workspace <digest>`.
+Append `--review-workspace <exact-basename>` to write a non-overwriting,
+digest-named `.txt` in the private review directory. Never execute its contents.
 The recovery state may contain private text; it is not proof of unsaved work
 or permission to remove the old profile.
 
 `python -B -I scripts/forge/preserve-workbench.py --scripts <absolute-workbench-scripts-directory>`
-reads only the named editor collections, metadata, content store, trash,
+reads only the named script collections, metadata, content store, trash,
 drafts and version history. It stores opaque SHA-256 objects and a relative
 path manifest in the ignored `.forge-local/workbench-preserved` directory.
 Keep this directory private. This is a point-in-time archive, not an active
@@ -121,7 +114,7 @@ content digest can legitimately appear in more than one saved version.
 If the original library is unavailable, append `--list-documents` to
 `--history <snapshot-sha256>` to find relative filenames locally. Keep this
 output private. This lists visible .js, .ts, .md and .txt documents in the six
-editor libraries. Use `--offset` (initially 0) and `--limit` (1–100, default
+document libraries. Use `--offset` (initially 0) and `--limit` (1–100, default
 50) and continue with `next_offset` until null. A version count can be zero;
 `current` means a file entry exists in this snapshot, not that the live file
 is present or that the current bytes have been checked.
@@ -142,52 +135,3 @@ or overwritten. Review copies are private and persist across checks.
 
 Skipped items are still outside the guarantee. Use
 `python -B -I scripts/forge/test_preserve_workbench.py` for synthetic checks.
-The separate headless layout fixture is `texlua scripts/forge/test_editor_layout.lua`;
-it exercises mock font metrics and does not launch Lite XL.
-Use `texlua scripts/forge/test_editor_native.lua <trusted-lite-xl-data-directory>`
-to test the installed Lua layout, tree, menu, and log classes on a synthetic
-project with no window. This intentionally loads code from that trusted
-distribution, not the user profile or project. It also runs the native
-path-selection code with simulated Windows paths and the native document
-loader and saver against memory streams. This characterizes stock Lite XL
-2.1.8 newline behavior. It does not verify native rendering or disk writes.
-
-### Rehearse the portable offline editor
-
-With a trusted, previously reviewed local distribution and its independently
-recorded release-manifest digest, use
-`python -B -I scripts/forge/verify_editor_portable.py --distribution <absolute-root> --release-sha256 <digest> --snapshot <snapshot-sha256>`.
-The verifier uses the existing private archive, a fixed list of Lite XL
-2.1.8 files (including fonts and notices), and only the two Forge profile
-files. No installed user profile, session, or external plugin is copied.
-The distribution root must contain `config/release-manifest.json` (schema 2)
-and `runtime/lite-xl`. Never trust a new digest obtained from an unreviewed
-distribution: the headless test loads the selected Lua sources in texlua.
-
-Only the rehearsal reads the distribution. The native class checks use a
-fresh working directory, the staged data and profile, and a small archived
-document as opaque input to an in-memory load/save check. Documents never
-enter the Lua search path. The package is checked before and after, the
-reconstructed library is checked against its snapshot, and only private
-temporary copies are released. By default it does not deploy a package, run
-the editor executable, test its GUI or authorize retirement. Synthetic
-failure cases: `python -B -I scripts/forge/test_editor_portable.py`.
-
-On Windows, add `--publish-editor` to retain the verified bundle at
-`.forge-local/editor` after the checks pass. It requires a new destination:
-it neither updates nor merges a previously published copy. Even an empty
-directory created during verification blocks publication. Libraries with
-a `.lite_project.lua` startup file are not eligible. No shortcut, file
-association, background service or user preference is installed.
-
-To use the offline copy, open `portable/runtime/lite-xl/lite-xl.exe` in that
-directory and use `Ctrl+Shift+C` (**Change Project Folder**) to select
-`.forge-local/editor/documents`. Edits to these copies are
-independent of the archive and original files. This provides an editor,
-not a connected device or a replacement for the original services.
-
-With FontTools and texlua available,
-`python -B -I scripts/forge/test_editor_fonts.py --fonts <lite-xl-data-fonts>`
-checks glyph coverage and reruns that fixture using the local Fira Sans and
-Noto CJK advance tables. The measurements exclude kerning, hinting, actual
-window rendering and arbitrary characters in user filenames.
