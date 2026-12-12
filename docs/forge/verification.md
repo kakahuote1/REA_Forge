@@ -1,5 +1,19 @@
 # Verified downstream scope
 
+## Local Codex registration transaction, 2026-12-12
+
+After building the checkout with its pinned Node version, run
+`node scripts/forge/verify-install-local.mjs`. Unlike the preview-only check,
+this runs the actual setup command against a **disposable** account directory.
+The first dry run must leave the configuration and existing backup unchanged.
+The applied configuration must preserve the unrelated server, register the
+local launcher and both Forge selectors, bind every managed skill file, and
+save a distinct recovery copy. A second dry run must propose no changes.
+
+The Windows checkout passed this check with 10 managed skill files. This
+does not modify a daily-use Codex profile or prove a live chat has reloaded
+the server. It also does not replace package or individual tool verification.
+
 ## Java read-only retention, 2026-12-12
 
 Run `node scripts/forge/verify-java-retention.mjs` from a built package with
