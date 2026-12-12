@@ -26,7 +26,10 @@ config.plugins.plugin_manager = false
 config.plugins.autoreload = { always_show_nagview = true }
 config.plugins.scale = { mode = "system" }
 config.max_tabs = 12
-for _, pattern in ipairs({ "^%.history/", "^%.journal/", "^%.cas/", "^%.runs/", "^%.recore/" }) do
-  table.insert(config.ignore_files, pattern)
+-- The large-project iterator matches bare basenames, unlike dirwatch's
+-- directory-only patterns. Exact reserved names work in both paths.
+for _, name in ipairs({ ".history", ".journal", ".cas", ".runs", ".recore",
+                        ".forge-local", ".git", "node_modules", ".cache" }) do
+  table.insert(config.ignore_files, "^" .. name:gsub("([^%w_])", "%%%1") .. "$")
 end
 return {}

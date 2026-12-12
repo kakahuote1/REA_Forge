@@ -127,3 +127,36 @@ assert(command.perform("forge-editor:toggle-output"))
 render()
 assert(log.size.y==0 and root:get_primary_node().size.y==before)
 print("PASS: native log dock, layout, project reset and command toggle")
+
+-- Compare native dirwatch with the basename predicate used by the
+-- files_limit iterator. No real directory or OS watch is opened.
+local native = assert(loadfile(data.."/core/common.lua","t"))()
+package.loaded["core.common"] = native
+local watcher = assert(loadfile(data.."/core/dirwatch.lua","t"))()
+local config = package.loaded["core.config"]
+config.file_size_limit = 10
+local excluded={".history",".journal",".cas",".runs",".recore",".forge-local",".git","node_modules",".cache"}
+local visible={"projects","项目",".history-old",".runs2",".forge-local-copy","node_modules_backup",".gitignore"}
+for _,sep in ipairs{"/","\\"} do
+  PATHSEP = sep
+  local entries, allowed = {}, {}
+  for _,name in ipairs(excluded) do
+    entries[#entries+1]=name
+    assert(native.match_pattern(native.basename("dir"..sep..name),config.ignore_files),name)
+  end
+  for _,name in ipairs(visible) do
+    entries[#entries+1]=name
+    allowed[name]=true
+    assert(not native.match_pattern(native.basename("dir"..sep..name),config.ignore_files),name)
+  end
+  system.list_dir=function(path)
+    if path=="test"..sep then return entries end
+    assert(allowed[native.basename(path)],"walked a reserved location")
+    return {}
+  end
+  system.get_file_info=function() return {size=0,type="dir"} end
+  local files,complete=watcher.get_directory_files({},"test","",0,function() return true end)
+  assert(complete and #files==#visible)
+  for _,entry in ipairs(files) do assert(allowed[entry.filename]) end
+end
+print("PASS: native dirwatch and large-project basename rule; 9 reserved, 7 visible, two separators")
