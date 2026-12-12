@@ -96,6 +96,14 @@ bytes. The default is a count-only report; append `--document <relative-path>`
 for version IDs, byte lengths and SHA-256 object identities of one exact
 document. This is read-only and does not print document contents. A repeated
 content digest can legitimately appear in more than one saved version.
+
+Only if a separate review copy is needed, append `--export-version <exact-id>`
+to that document lookup. It writes the original bytes, without conversion,
+under `.forge-local/workbench-preserved/review/<sha256>.txt`. The name never
+comes from a document path. An identical copy is reused, a different file
+at the same destination stops the operation, and nothing is opened, applied
+or overwritten. Review copies are private and persist across checks.
+
 Skipped items are still outside the guarantee. Use
 `python -B -I scripts/forge/test_preserve_workbench.py` for synthetic checks.
 The separate headless layout fixture is `texlua scripts/forge/test_editor_layout.lua`;

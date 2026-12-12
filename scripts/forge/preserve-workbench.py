@@ -282,6 +282,7 @@ def history_index(store, identity):
         rows.append({"file": path, "version": version, **entry, "cas": cas is not None})
     return sorted(rows, key=lambda row: (row["file"], row["version"]))
 
+
 def inspect_history(store, identity, file=None):
     rows = history_index(store, identity)
     if file is not None:
@@ -294,6 +295,23 @@ def inspect_history(store, identity, file=None):
             "distinct_contents": len({row["sha256"] for row in rows}),
             "sidecar_only": sum(not row["cas"] for row in rows),
             "retirement_authorized": False}
+
+
+def export_version(store, identity, file, version):
+    """Materialize one inert copy for review, never a live document."""
+    if not store.is_relative_to(LOCAL) or not file or not version:
+        raise ValueError("requires private storage and an exact document and version")
+    items = inspect_history(store, identity, file)["versions"]
+    entry = next((item for item in items if item["version"] == version), None)
+    if entry is None:
+        raise ValueError("unknown document version")
+    body = read_object(store / "objects", entry)
+    review = store / "review"
+    directory(review, create=True)
+    name = entry["sha256"] + ".txt"
+    created = retain(review, name, body)
+    return {"snapshot": identity, "sha256": entry["sha256"], "bytes": len(body),
+            "review_copy": "review/" + name, "created": created, "retirement_authorized": False}
 
 
 def compare(source, store, identity, *, include_records=False):
@@ -353,12 +371,14 @@ def rehearse(store, identity, scratch):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--scripts", type=Path)
     mode.add_argument("--history", metavar="SNAPSHOT_SHA256",
                       help="validate archived versions and report counts without reading original files")
     parser.add_argument("--document", help="with --history, list version IDs and digests for one exact relative path")
+    parser.add_argument("--export-version", metavar="ID",
+                        help="with --history and --document, save a private, non-overwriting .txt review copy")
     parser.add_argument("--compare", metavar="SNAPSHOT_SHA256",
                         help="read only: check selected documents against a trusted snapshot")
     parser.add_argument("--include-records", action="store_true",
@@ -368,6 +388,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.document is not None and args.history is None:
         parser.error("--document requires --history")
+    if args.export_version is not None and not args.document:
+        parser.error("--export-version requires --history and --document")
     if args.include_records and not args.scripts:
         parser.error("--include-records requires --scripts")
     if args.compare is not None and not args.scripts:
@@ -376,7 +398,9 @@ if __name__ == "__main__":
         parser.error("specify the workbench/scripts directory")
     try:
         store = LOCAL / "workbench-preserved"
-        if args.history is not None:
+        if args.export_version is not None:
+            result = export_version(store, args.history, args.document, args.export_version)
+        elif args.history is not None:
             result = inspect_history(store, args.history, args.document)
         elif args.rehearse is not None:
             directory(LOCAL / "tmp", create=True)

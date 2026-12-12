@@ -244,6 +244,48 @@ class PreservationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             inspect(self.out, identity)
 
+    def test_export_one_version_offline_is_inert_and_never_overwrites(self):
+        history = self.src / ".history"
+        (history / "one.json").unlink()
+        doc = "projects/草稿.md"
+        folder = history / doc
+        folder.mkdir(parents=True)
+        old = "原稿\r\n".encode("utf8")
+        previous = {"relative_path": doc, "sha256": hashlib.sha256(old).hexdigest(),
+                    "size": len(old), "history_id": "v1"}
+        (folder / "v1.json").write_text(json.dumps(previous))
+        (folder / "v1.content").write_bytes(old)
+        (folder / "v2.json").write_text(json.dumps({"relative_path": doc, "history_id": "v2",
+                                                    "size": 5, "sha256": self.hash, "cas_sha256": self.hash}))
+        identity = self.run_copy()["snapshot"]
+        self.src.rename(self.root / "offline")
+        export = api["export_version"]
+        review = self.out / "review"
+        for path, version in [(doc, "../v1"), ("../" + doc, "v2"), (doc, "v"), (doc, "")]:
+            with self.assertRaises(ValueError):
+                export(self.out, identity, path, version)
+        self.assertFalse(review.exists())
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected launch")):
+            receipt = export(self.out, identity, doc, "v1")
+            self.assertTrue(receipt["created"])
+            self.assertFalse(receipt["retirement_authorized"])
+            self.assertEqual(receipt["review_copy"], "review/" + previous["sha256"] + ".txt")
+            output = self.out / receipt["review_copy"]
+            self.assertEqual(output.read_bytes(), old)
+            self.assertFalse(export(self.out, identity, doc, "v1")["created"])
+            output.write_bytes(b"private edits")
+            with self.assertRaises(ValueError):
+                export(self.out, identity, doc, "v1")
+            self.assertEqual(output.read_bytes(), b"private edits")
+            second = export(self.out, identity, doc, "v2")
+            self.assertEqual((self.out / second["review_copy"]).read_bytes(), b"first")
+            self.assertEqual(len(list(review.iterdir())), 2)
+            (self.out / "objects" / self.hash).write_bytes(b"later")
+            with self.assertRaises(ValueError):
+                export(self.out, identity, doc, "v2")
+            self.assertEqual((self.out / second["review_copy"]).read_bytes(), b"first")
+            self.assertFalse(self.src.exists())
+
     def test_reject_unstable_source_before_publishing(self):
         original = api["catalog"]
         def mutate(root, **options):
