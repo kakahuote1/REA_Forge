@@ -1,3 +1,4 @@
+import { posix, win32 } from "node:path";
 import { z } from "zod";
 
 import {
@@ -37,12 +38,20 @@ export const clientRegistrationEnvironment = (
   validation: "fragment" | "effective" = "effective",
   platform: NodeJS.Platform = process.platform,
 ): Result<Readonly<Record<string, string>>, ConfigurationError> => {
-  if (parsed?.dialect === "dsh")
-    return dshDocument(parsed.document).environment(
+  if (parsed?.dialect === "dsh") {
+    const result = dshDocument(parsed.document).environment(
       overrides,
       validation,
       platform,
     );
+    if (!result.ok || validation === "fragment") return result;
+    // Cordis has already validated its own unresolved expressions.
+    const issue = forgePathError(
+      snapshotEnvironment(result.value, platform),
+      platform,
+    );
+    return issue === undefined ? result : err(issue);
+  }
   const details = clientRegistrationEnvironmentDetails(
     parsed,
     overrides,
@@ -123,6 +132,30 @@ export const clientRegistrationEnvironmentDetailsWithBudget = async (
   return validatedBudget(details.value, resolveProviderRequestBudget, platform);
 };
 
+// Forge is optional. A fragment can inherit one of these keys from another
+// scope, so enforce the pair only after the client's layers have been merged.
+const forgePathError = (
+  environment: Readonly<Record<string, string>>,
+  platform: NodeJS.Platform,
+): ConfigurationError | undefined => {
+  const keys = ["REA_FORGE_STATIC_CONFIG", "REA_FORGE_DATA_ROOT"];
+  if (keys.every((key) => environment[key] === undefined)) return undefined;
+  const invalid = keys.filter((key) => {
+    const value = environment[key];
+    if (!value || value.includes("\0")) return true;
+    // A rooted Windows path without a drive or UNC share depends on cwd.
+    return platform === "win32"
+      ? !win32.isAbsolute(value) || win32.parse(value).root.length < 2
+      : !posix.isAbsolute(value);
+  });
+  if (invalid.length === 0) return undefined;
+  const constraint =
+    "Requires an explicit absolute path for Forge registration";
+  return new ConfigurationError(`${invalid.join(", ")}: ${constraint}`, {
+    settings: invalid.map((setting) => ({ setting, constraint })),
+  });
+};
+
 const validatedDetails = (
   environment: Readonly<Record<string, string>>,
   validation: "fragment" | "effective",
@@ -134,6 +167,10 @@ const validatedDetails = (
       ? parseEnvironmentValues(runtimeEnvironment)
       : parseEnvironment(runtimeEnvironment);
   if (!validated.ok) return validated;
+  if (validation === "effective") {
+    const issue = forgePathError(runtimeEnvironment, platform);
+    if (issue !== undefined) return err(issue);
+  }
   return ok({
     values: Object.fromEntries(
       Object.entries(environment).sort(([left], [right]) =>

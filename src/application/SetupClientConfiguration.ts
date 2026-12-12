@@ -96,7 +96,11 @@ export const configureClientConfiguration = (
     environment,
     command,
     resolveProviderRequestBudget,
-  );
+  ).catch((cause: unknown) => {
+    if (cause instanceof ConfigurationError)
+      return { status: "failed", reason: "readback" } as const;
+    throw cause;
+  });
 };
 
 const configureClientDocument = async (
@@ -439,7 +443,11 @@ export const inspectClientConfiguration = async (
     providerEnvironment,
     command,
     resolveProviderRequestBudget,
-  );
+  ).catch((cause: unknown) => {
+    if (cause instanceof ConfigurationError)
+      return { status: "invalid", remediation: cause.message } as const;
+    throw cause;
+  });
   if (inspection.status !== "create" && inspection.status !== "update")
     return inspection;
   // A change the running client would overwrite is not a persisted registration.

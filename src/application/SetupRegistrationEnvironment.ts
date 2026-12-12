@@ -1,4 +1,5 @@
 import type { DoctorProviderInspection } from "./Doctor.js";
+import { snapshotEnvironment } from "../process/snapshotEnvironment.js";
 import { compareUnicodeCodePoints } from "../domain/unicodeCodePointOrder.js";
 
 const SELECTED_REGISTRATION_SETTINGS = [
@@ -15,13 +16,16 @@ const SELECTED_REGISTRATION_SETTINGS = [
 /** Preserve selected setup settings without copying unrelated process values. */
 export const explicitSetupRegistrationEnvironment = (
   environment: Readonly<Record<string, string | undefined>>,
-): Readonly<Record<string, string>> =>
-  Object.fromEntries(
+  platform: NodeJS.Platform = process.platform,
+): Readonly<Record<string, string>> => {
+  const selected = snapshotEnvironment(environment, platform);
+  return Object.fromEntries(
     SELECTED_REGISTRATION_SETTINGS.flatMap((key) => {
-      const value = environment[key];
+      const value = selected[key];
       return value === undefined ? [] : [[key, value]];
     }),
   );
+};
 
 /** Preserve adapter-published settings independently of runtime readiness. */
 export const providerRegistrationEnvironment = (

@@ -178,7 +178,7 @@ export const systemSetupHost = (
       const providerEnvironment: SetupProviderEnvironment = {
         ...providerRegistrationEnvironment(diagnosis.providerInspections ?? []),
         ...doctorHost.providerRegistrationEnvironment?.(),
-        ...explicitSetupRegistrationEnvironment(environment),
+        ...explicitSetupRegistrationEnvironment(environment, platform),
         ...(diagnosis.hopperPath === undefined
           ? {}
           : { HOPPER_LAUNCHER_PATH: diagnosis.hopperPath }),
