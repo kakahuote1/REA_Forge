@@ -1,7 +1,7 @@
 -- Test the user-supplied Lite XL release's actual Lua widgets with a fake window.
 -- Deliberately never import the application bootstrap or user project modules.
 local data = assert(arg[1], "supply the trusted Lite XL data directory")
-local profile = "bridge/forge/workbench/lite-xl/"
+local profile = arg[2] and (arg[2].."/") or "bridge/forge/workbench/lite-xl/"
 local function noop() end
 local function forbidden() error("unexpected external operation") end
 os.execute, io.popen, os.remove, os.rename = forbidden, forbidden, forbidden, forbidden
@@ -223,3 +223,14 @@ assert(roundtrip("")=="\n")
 assert(roundtrip("a")=="a\n")
 assert(roundtrip("a\nb\r\n")=="a\r\nb\r\n")
 print("PASS: native document stream; LF, CRLF, empty, no final newline and mixed newlines")
+if arg[3]=="--document-hex" then
+  -- Inert bytes, no filename, evaluation, disk write or content in logs.
+  local hex = assert(io.read(131073))
+  assert(#hex>0 and #hex<=131072 and #hex%2==0 and not hex:find("[^0-9a-f]"))
+  local input = hex:gsub("..",function(pair) return string.char(tonumber(pair,16)) end)
+  local expected = input:gsub("\r\n","\n")
+  if expected:sub(-1)~="\n" then expected=expected.."\n" end
+  if input:find("\r\n",1,true) then expected=expected:gsub("\n","\r\n") end
+  assert(roundtrip(input)==expected, "staged document does not match the expected line endings")
+  print("PASS: staged document loaded")
+end

@@ -115,6 +115,28 @@ distribution, not the user profile or project. It also runs the native
 path-selection code with simulated Windows paths and the native document
 loader and saver against memory streams. This characterizes stock Lite XL
 2.1.8 newline behavior. It does not verify native rendering or disk writes.
+
+### Rehearse the portable offline editor
+
+With a trusted, previously reviewed local distribution and its independently
+recorded release-manifest digest, use
+`python -B -I scripts/forge/verify_editor_portable.py --distribution <absolute-root> --release-sha256 <digest> --snapshot <snapshot-sha256>`.
+The verifier uses the existing private archive, a fixed list of Lite XL
+2.1.8 files (including fonts and notices), and only the two Forge profile
+files. No installed user profile, session, or external plugin is copied.
+The distribution root must contain `config/release-manifest.json` (schema 2)
+and `runtime/lite-xl`. Never trust a new digest obtained from an unreviewed
+distribution: the headless test loads the selected Lua sources in texlua.
+
+Only the rehearsal reads the distribution. The native class checks use a
+fresh working directory, the staged data and profile, and a small archived
+document as opaque input to an in-memory load/save check. Documents never
+enter the Lua search path. The package is checked before and after, the
+reconstructed library is checked against its snapshot, and only private
+temporary copies are released. The result does not deploy a package, run
+the editor executable, test its GUI or authorize retirement. Synthetic
+failure cases: `python -B -I scripts/forge/test_editor_portable.py`.
+
 With FontTools and texlua available,
 `python -B -I scripts/forge/test_editor_fonts.py --fonts <lite-xl-data-fonts>`
 checks glyph coverage and reruns that fixture using the local Fira Sans and

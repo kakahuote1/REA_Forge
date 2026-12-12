@@ -343,31 +343,46 @@ def compare(source, store, identity, *, include_records=False):
             "retirement_authorized": False}
 
 
+def restore_fresh(store, identity, target):
+    """Materialize the selected snapshot only in a new private directory."""
+    if (not target.is_relative_to(LOCAL) or not store.is_relative_to(LOCAL)
+            or target.is_relative_to(store) or store.is_relative_to(target)):
+        raise ValueError("requires disjoint private directories")
+    directory(target.parent)
+    plan = verified_plan(store, identity)
+    objects = store / "objects"
+    target.mkdir()
+    for folder in plan["directories"]:
+        (target / folder).mkdir()
+    for name, info in plan["files"].items():
+        body = read_object(objects, info)
+        with (target / name).open("xb") as stream:
+            stream.write(body)
+    return plan
+
+
+def verify_restored(store, identity, target, plan):
+    if catalog(target, include_records=True) != {**plan, "omitted": []}:
+        raise ValueError("reconstructed library does not match")
+    history, drafts = validate_links(plan["files"], store / "objects")
+    return {"snapshot": identity, "file_count": len(plan["files"]), "logical_bytes": plan["logical_bytes"],
+            "directories": len(plan["directories"]), "omitted_count": len(plan["omitted"]),
+            "unique_objects": len({info["sha256"] for info in plan["files"].values()}),
+            "history": history, "drafts": drafts, "retirement_authorized": False}
+
+
 def rehearse(store, identity, scratch):
     """Restore into fresh private scratch and verify it without reading the source."""
     if not scratch.is_relative_to(LOCAL) or not store.is_relative_to(LOCAL):
         raise ValueError("private directories required")
     directory(scratch)
-    plan = verified_plan(store, identity)
-    objects = store / "objects"
     with tempfile.TemporaryDirectory(dir=scratch, prefix="editor-restore-") as temp:
-        target = Path(temp)
-        for folder in plan["directories"]:
-            (target / folder).mkdir()
-        for name, info in plan["files"].items():
-            body = read_object(objects, info)
-            with (target / name).open("xb") as stream:
-                stream.write(body)
-        if catalog(target, include_records=True) != {**plan, "omitted": []}:
-            raise ValueError("reconstructed library does not match")
-        history, drafts = validate_links(plan["files"], objects)
-    if target.exists():
+        target = Path(temp) / "documents"
+        plan = restore_fresh(store, identity, target)
+        result = verify_restored(store, identity, target, plan)
+    if Path(temp).exists():
         raise ValueError("unexpected retained restore tree")
-    return {"snapshot": identity, "file_count": len(plan["files"]), "logical_bytes": plan["logical_bytes"],
-            "directories": len(plan["directories"]), "omitted_count": len(plan["omitted"]),
-            "unique_objects": len({info["sha256"] for info in plan["files"].values()}),
-            "history": history, "drafts": drafts, "temporary_tree_released": True,
-            "retirement_authorized": False}
+    return {**result, "temporary_tree_released": True}
 
 
 if __name__ == "__main__":
