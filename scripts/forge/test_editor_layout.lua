@@ -98,3 +98,52 @@ for _,item in ipairs(labels) do
 end
 assert(#invoked==1)
 print("PASS: 50 viewports, 201 UTF-8 widths, inert profile, explicit save, active document")
+
+-- Model a renderer receiving two independent, non-persistent status observations.
+local selection = { id="two", generation="boot-a", revision=7 }
+local intent = { configured=true, requested=true }
+local function current()
+  return { id="two", generation="boot-a", revision=7, observed_at=10, ready=true }
+end
+local function display(saved, fact, now, scope)
+  return ui.status(scope or selection, saved, fact, now or 11)
+end
+assert(display({}, nil)=="未核实")
+assert(display({configured=false}, nil)=="未配置")
+assert(display({configured=true}, nil)=="已配置")
+assert(display(intent, nil)=="已请求")
+assert(display(intent, current())=="当前就绪")
+assert(display(intent, current(), 9)=="已请求")
+assert(display(intent, current(), 60)=="已请求")
+assert(display(intent, current(), 11, {})=="已请求")
+assert(display({recovering=true}, current())=="恢复待处理")
+for key, value in pairs({id="three", generation="boot-b", revision=8}) do
+  local changed=current()
+  changed[key]=value
+  assert(display(intent, changed)=="已请求")
+end
+local stopped, waiting = current(), current()
+stopped.stopped=true
+waiting.waiting=true
+assert(display(intent, stopped)=="已停止")
+assert(display(intent, waiting)=="等待 Fiddler")
+local frame = {selection=selection, frida={intent=intent, observed=current()},
+  fiddler={intent=intent, observed=waiting}}
+local info = ui.summary(frame,11)
+assert(info:find("Frida 当前就绪",1,true) and info:find("Fiddler 等待 Fiddler",1,true)==nil)
+assert(info:find("等待 Fiddler",1,true) and info:find("本机 未核实",1,true))
+assert(ui.summary(nil,11)=="离线编辑")
+assert(ui.summary(frame,60):find("当前就绪",1,true)==nil)
+local failed = current()
+failed.failed = true
+assert(display(intent, failed)=="已请求")
+frame.host = current()
+frame.host.enabled = false
+assert(ui.summary(frame,11):find("本机 关",1,true))
+assert(ui.summary(frame,60):find("本机 未核实",1,true))
+system = {get_time=function() return 11 end}
+ui.set_display(frame)
+for _,w in ipairs{30,160,300,650,960,1920} do draw(w,1.5) end
+ui.set_display(nil)
+assert(#invoked==1)
+print("PASS: read-only status, prior boot, wrong instance, failed refresh, stale request and independent sources")

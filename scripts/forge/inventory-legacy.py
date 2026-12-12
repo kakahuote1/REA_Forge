@@ -270,6 +270,26 @@ def update_status(inventory: dict, statuses: dict, root: Path) -> None:
     inventory["status_refreshed_at"] = datetime.now(timezone.utc).isoformat()
 
 
+def verify_index(output: Path) -> dict:
+    """Revalidate the recorded overlay without publishing or opening any engine."""
+    source = output.parent / "migration-status.json"
+    if output == source or source.resolve(strict=True) != source or output.resolve(strict=True) != output:
+        raise ValueError("invalid index path")
+    before = output.read_bytes()
+    stored = json.loads(before, object_pairs_hook=unique_keys)
+    candidate = json.loads(before, object_pairs_hook=unique_keys)
+    status = source.read_bytes()
+    statuses = json.loads(status, object_pairs_hook=unique_keys)
+    if not isinstance(stored, dict) or not isinstance(statuses, dict) or not statuses:
+        raise ValueError("nonempty status and inventory required")
+    update_status(candidate, statuses, output.parent)
+    candidate["status_refreshed_at"] = stored["status_refreshed_at"]
+    if (json.dumps(candidate, sort_keys=True) != json.dumps(stored, sort_keys=True) or
+            source.read_bytes() != status or output.read_bytes() != before):
+        raise ValueError("stale or inconsistent verification index; not changed")
+    return {key: stored["summary"][key] for key in ("release_records", "acceptance_receipts", "forge_statuses")}
+
+
 def publish(output: Path, inventory: dict) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     temp = tempfile.NamedTemporaryFile(dir=output.parent, prefix=".inventory-", delete=False,
@@ -306,6 +326,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--legacy-root", type=Path)
+    mode.add_argument("--verify-index", action="store_true",
+                      help="verify only the recorded overlay and its receipts, without updating any files")
     mode.add_argument("--refresh-status", action="store_true",
                       help="update only the local acceptance overlay without opening the old installation")
     parser.add_argument("--output", type=Path, default=ROOT / ".forge-local/migration-inventory.json")
@@ -316,6 +338,11 @@ def main() -> None:
             or output.suffix != ".json" or "evidence" in output.relative_to(local).parts):
         parser.error("inventory must be a local JSON file outside the evidence directory")
     try:
+        if args.verify_index:
+            if args.output.absolute() != output:
+                raise ValueError("indirect inventory path")
+            print(json.dumps(verify_index(output), sort_keys=True))
+            return
         inventory = generate(output, args.legacy_root)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))

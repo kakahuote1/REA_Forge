@@ -49,6 +49,58 @@ function ui.caption()
   return (doc:is_dirty() and "* " or "") .. name
 end
 
+-- Pure presentation only: persisted preferences never attest to a live service.
+-- The producer supplies a per-selection/reopen generation and monotonically
+-- increasing refresh revision. Observations use system.get_time(), not wall time.
+local display
+local function fresh(scope, fact, now)
+  if type(scope) ~= "table" or type(fact) ~= "table" or type(now) ~= "number"
+    or type(fact.observed_at) ~= "number" then return false end
+  local age = now - fact.observed_at
+  return type(scope.id)=="string" and scope.id~="" and scope.id==fact.id
+     and type(scope.generation)=="string" and scope.generation~=""
+     and scope.generation==fact.generation and type(scope.revision)=="number"
+     and scope.revision==fact.revision and age>=0 and age<=5 and fact.failed~=true
+end
+
+function ui.status(scope, intent, fact, now)
+  intent = type(intent)=="table" and intent or {}
+  if intent.recovering==true then return "恢复待处理" end
+  if fresh(scope, fact, now) then
+    if fact.recovering==true then return "恢复待处理" end
+    if fact.stopped==true then return "已停止" end
+    if fact.waiting==true then return "等待 Fiddler" end
+    if fact.ready==true then return "当前就绪" end
+  end
+  if intent.requested==true then return "已请求" end
+  if intent.configured==true then return "已配置" end
+  if intent.configured==false then return "未配置" end
+  return "未核实"
+end
+
+function ui.summary(frame, now)
+  if type(frame)~="table" then return "离线编辑" end
+  local function state(key)
+    local data = frame[key]
+    if type(data)~="table" then return "未核实" end
+    return ui.status(frame.selection, data.intent, data.observed, now)
+  end
+  local capture = state("fiddler")
+  if capture~="等待 Fiddler" then capture="Fiddler "..capture end
+  local host = "未核实"
+  if fresh(frame.selection, frame.host, now) then
+    if frame.host.enabled==true then host="开"
+    elseif frame.host.enabled==false then host="关" end
+  end
+  return "Frida "..state("frida").."   "..capture.."   本机 "..host
+end
+
+-- This hook neither requests observations nor changes the selected environment.
+function ui.set_display(frame)
+  display = frame
+  core.redraw = true
+end
+
 function Header:new()
   View.new(self)
   self.hits = {}
@@ -58,6 +110,11 @@ end
 function Header:update()
   View.update(self)
   self.size.y = math.ceil(style.font:get_height() + 14 * SCALE)
+  local summary = ui.summary(display, display and system.get_time())
+  if summary ~= self.summary then
+    self.summary = summary
+    core.redraw = true
+  end
 end
 
 local controls = {
@@ -85,8 +142,16 @@ function Header:draw()
     x = x + width + pad
   end
   if x < right then
-    local text = ui.fit(style.font, ui.caption(), right - x)
-    common.draw_text(style.font, style.text, text, "left", x, y, right-x, h)
+    local summary = self.summary or "离线编辑"
+    local width = math.ceil(style.font:get_width(summary))
+    local room = right - x
+    local show = room >= width + pad + 120 * SCALE
+    local title_width = show and room-width-pad or room
+    local text = ui.fit(style.font, ui.caption(), title_width)
+    common.draw_text(style.font, style.text, text, "left", x, y, title_width, h)
+    if show then
+      common.draw_text(style.font, style.dim, summary, "left", right-width, y, width, h)
+    end
   end
 end
 

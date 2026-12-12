@@ -42,6 +42,10 @@ not-inference-verified statuses remain distinct. Missing rows default to
 `not-migrated`. Counts are per release adapter, not per independently tested tool.
 
 Run `python -B -I scripts/forge/test_inventory_legacy.py` for the offline checks.
+Use `python -B -I scripts/forge/inventory-legacy.py --verify-index` to check the
+stored status overlay and primary receipt pins without publishing anything or
+opening an old installation. This is an internal consistency check, not a
+fresh engine run, a source audit or a live client attestation.
 
 ## Preserve human editor data separately
 

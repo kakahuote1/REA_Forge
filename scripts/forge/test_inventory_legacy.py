@@ -101,6 +101,34 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(before, self.output.read_bytes())
         self.assertEqual(list(self.root.glob(".inventory-*")), [])
 
+    def test_readonly_verification_neither_republishes_nor_accepts_stale_status(self):
+        verify = module["verify_index"]
+        with self.assertRaises(ValueError):
+            verify(self.output)
+        generate(self.output, None)
+        before = self.output.read_bytes()
+        with patch("os.replace", side_effect=AssertionError("unexpected publication")):
+            proof = verify(self.output)
+            self.assertEqual(proof["acceptance_receipts"], 1)
+            self.assertEqual(proof["release_records"], 4)
+            self.receipt.write_bytes(self.receipt.read_bytes() + b"\n")
+            with self.assertRaises(ValueError):
+                verify(self.output)
+        self.assertEqual(self.output.read_bytes(), before)
+
+    def test_no_implicit_deletion_or_missing_acceptance_pins(self):
+        verify = module["verify_index"]
+        for key in ("old_directory_deletion_allowed", "forge_verification"):
+            index = generate(self.output, None)
+            record = next(item for item in index["tools"] if item["adapter_id"] == "re_cfr")
+            if key == "forge_verification":
+                del record[key]["receipt_sha256"]
+            else:
+                record[key] = True
+            self.output.write_text(json.dumps(index), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                verify(self.output)
+
 
 if __name__ == "__main__":
     unittest.main()
