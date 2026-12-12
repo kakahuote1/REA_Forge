@@ -12,6 +12,11 @@ inherited npm/bun invocation. It retains REA's scoped plans, client backup,
 readback, idempotence and separate client approval behavior. Production doctor
 does not count an upstream package-runner registration as this local build.
 Setup of daily clients remains a reviewed cutover, not a side effect of building.
+On Codex, preserve the operator's `enabled_tools`, `disabled_tools`, per-tool
+settings and default approval mode across launcher updates. An empty allowlist
+must stay empty. Older packages (including `6d23f1c`) predate this check:
+do not reapply their setup over a scoped entry. Check the effective client
+tool list separately from the full server catalog.
 
 For a no-write review, run `node scripts/forge/verify-setup-preview.mjs` with
 the local build available. It checks the planner with a disposable client

@@ -756,6 +756,19 @@ const clientConfigurationDesired = async (
     registrationEnvironment,
   );
   const previous = parsed?.servers[PRODUCT_IDENTITY.mcpServerKey];
+  // Setup owns the launcher, not the caller's tool filters or approval rules.
+  // Keep even empty allowlists; dropping one would expose more tools.
+  if (client.name === "codex" && previous && typeof previous === "object") {
+    for (const key of [
+      "enabled_tools",
+      "disabled_tools",
+      "default_tools_approval_mode",
+      "tools",
+    ]) {
+      if (Object.hasOwn(previous, key))
+        registration[key] = Reflect.get(previous, key);
+    }
+  }
   if (
     client.name === "kimi" &&
     typeof previous === "object" &&

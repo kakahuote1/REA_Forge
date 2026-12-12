@@ -124,6 +124,52 @@ it.each([
   },
 );
 
+it.each([{ allowed: ["inspect_artifact"] }, { allowed: [] as string[] }])(
+  "keeps the Codex tool restrictions on update and repeat: %j",
+  async ({ allowed }) => {
+    const root = await mkdtemp(join(tmpdir(), "codex-tool-scope-"));
+    const configPath = join(root, "config.toml");
+    const client = { name: "codex", configPath, format: "toml" } as const;
+    const scope = {
+      enabled_tools: allowed,
+      disabled_tools: ["not_selected"],
+      default_tools_approval_mode: "prompt",
+      tools: { inspect_artifact: { approval_mode: "prompt" } },
+    };
+    const source = [
+      "[mcp_servers.rea]",
+      'command = "old-launcher"',
+      "enabled_tools = " + JSON.stringify(allowed),
+      'disabled_tools = ["not_selected"]',
+      'default_tools_approval_mode = "prompt"',
+      "[mcp_servers.rea.tools.inspect_artifact]",
+      'approval_mode = "prompt"',
+      "",
+    ].join("\n");
+    try {
+      await writeFile(configPath, source, { flag: "wx" });
+      const command = forgeLocalCommand(["mcp"]);
+      const update = await configureClientConfiguration(client, {}, command);
+      expect(update.status).toBe("configured");
+      const current = await readFile(configPath, "utf8");
+      const { servers } = parseClientConfiguration(current, "toml");
+      expect(servers.rea).toMatchObject({ ...scope, command: command[0] });
+      expect(await readFile(configPath + ".rea.backup", "utf8")).toBe(source);
+      expect(
+        await inspectClientConfiguration(client, {}, command),
+      ).toMatchObject({
+        status: "already_current",
+      });
+      expect(await configureClientConfiguration(client, {}, command)).toEqual({
+        status: "unchanged",
+      });
+      expect(await readFile(configPath, "utf8")).toBe(current);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 it("preflights, updates and re-reads an isolated Codex config exactly once", async () => {
   const root = await mkdtemp(join(tmpdir(), "forge-registration-"));
   const configPath = join(root, "config.toml");
