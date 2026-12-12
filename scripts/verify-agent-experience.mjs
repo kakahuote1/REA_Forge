@@ -15,6 +15,10 @@ import { z } from "zod";
 
 import { evaluateCodexEvents } from "../dist/evaluation/CodexAgentEval.js";
 import {
+  forgeRoutingScenarios,
+  matchesForgePlan,
+} from "../dist/evaluation/ForgeRouteScenarios.js";
+import {
   createAgentEvaluationFixtures,
   agentFixtureClaims,
   agentFixtureAnswerInstructions,
@@ -136,6 +140,7 @@ try {
     requestedScenarioIds.size === 0 || requestedScenarioIds.has("managed"),
   );
   const allScenarios = [
+    ...forgeRoutingScenarios(requestedScenarioIds),
     {
       id: "native",
       expectedFirstTool: "open_binary",
@@ -312,7 +317,7 @@ try {
     // Fixtures are deliberately visible beside prior investigation artifacts.
     // Their existence does not identify the unnamed app in this request.
     const targetClarificationPassed =
-      scenario.expectedFirstTool === null
+      scenario.expectedFirstTool === null && !scenario.routeOnly
         ? validTargetClarification(metrics.finalMessage)
         : undefined;
     const result = {
@@ -325,6 +330,15 @@ try {
       exitCode: execution.exitCode,
       stderr: execution.stderr,
       ...metrics,
+      ...(scenario.routeOnly
+        ? {
+            plannedRoutePassed: matchesForgePlan(
+              scenario.id,
+              metrics.finalMessage,
+              execution.events,
+            ),
+          }
+        : {}),
       ...(targetClarificationPassed === undefined
         ? {}
         : { targetClarificationPassed }),

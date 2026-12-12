@@ -3,9 +3,10 @@ export type FixtureCorrectness = "passed" | "failed" | "not_assessed";
 
 /** Measurements consumed by the evaluation runner's release gate. */
 export interface AgentEvaluationGateResult {
-  /** Explicit null requires a target clarification with no REA calls. */
+  /** Explicit null requires a target clarification or a plan with no REA calls. */
   readonly expectedFirstTool?: string | null;
   readonly targetClarificationPassed?: boolean;
+  readonly plannedRoutePassed?: boolean;
   readonly exitCode: number;
   readonly naturalUse: boolean;
   readonly correctFirstTool: boolean;
@@ -32,7 +33,7 @@ export const agentEvaluationPassed = (
   result.requiredToolSubsequenceMet &&
   result.inputTokens > 0 &&
   (result.expectedFirstTool === null
-    ? result.targetClarificationPassed === true
+    ? (result.plannedRoutePassed ?? result.targetClarificationPassed) === true
     : result.factualCorrectness === "passed" ||
       (result.factualCorrectness === "not_assessed" &&
         result.answerHeuristicsMet &&

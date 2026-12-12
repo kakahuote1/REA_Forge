@@ -80,6 +80,27 @@ class QueryTests(unittest.TestCase):
             with self.assertRaises(self.bridge.EditorBridgeError):
                 bridge.search_hex(source, "61")
 
+    def test_compare_streams_both_inputs_without_a_native_launch(self):
+        bridge = self.bridge.Editor010Bridge()
+        n = self.bridge._READ_BLOCK
+        prefix = b"a" * n
+        other = self.source.with_name("第二份.bin")
+        for a, b, first in [
+            (b"a", b"a", None), (prefix, prefix, None),
+            (prefix, prefix + b"x", n), (prefix + b"x", prefix, n),
+            (prefix + b"xy", prefix + b"xz", n + 1),
+            (prefix + b"x", prefix + b"y", n), (b"x" + prefix, b"y" + prefix, 0),
+        ]:
+            self.source.write_bytes(a)
+            other.write_bytes(b)
+            left = bridge.admission.input_file(self.source)
+            right = bridge.admission.input_file(other)
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("unbounded read")):
+                self.assertEqual(bridge._first_difference(left, right), first)
+            other.write_bytes(b[:-1] + b"!")
+            with self.assertRaises(self.bridge.EditorBridgeError):
+                bridge._first_difference(left, right)
+
     def test_bounds_and_roots(self):
         self.source.write_bytes(b"ok")
         for length in (-1, 3, True):

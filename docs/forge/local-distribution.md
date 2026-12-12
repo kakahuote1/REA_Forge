@@ -13,6 +13,20 @@ readback, idempotence and separate client approval behavior. Production doctor
 does not count an upstream package-runner registration as this local build.
 Setup of daily clients remains a reviewed cutover, not a side effect of building.
 
+For a no-write review, run `node scripts/forge/verify-setup-preview.mjs` with
+the local build available. It checks the planner with a disposable client
+configuration and an existing backup. This does not register an MCP, certify
+the active client, or change the user's approval policy.
+
+The existing agent verifier accepts optional Chinese planning cases via
+`REA_AGENT_EVAL_SCENARIOS`: `forge-zh-pe`, `forge-zh-jar`, `forge-zh-dotnet`,
+`forge-zh-apk`, `forge-zh-pcap`, `forge-zh-device`, `forge-zh-guest` and
+`forge-zh-model`. They are excluded by default. The last three require a
+deferral, not a fallback. A plan is not a tool receipt. These checks grade the
+transcript; they are not runtime isolation. Running the agent verifier still
+requires a fresh build and a live client. For offline checks use only
+`tests/evaluation/model-evals/forgeRouteScenarios.test.ts` and synthetic events.
+
 The authored and packaged skill share one managed inventory. Setup binds only
 launcher placeholders in `references/forge-local.md`, recording the actual
 Node/launcher prefix in the operator's installed skill. It records no provider

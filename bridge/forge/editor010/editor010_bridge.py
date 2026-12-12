@@ -161,16 +161,32 @@ class Editor010Bridge:
         return {"input": source.record(), "needle_hex": needle.hex(),
                 "offsets": hits, "truncated": truncated}
 
+    def _first_difference(self, left: AdmittedFile, right: AdmittedFile) -> int | None:
+        """Read bounded blocks and always finish both admission digests."""
+        from itertools import zip_longest
+
+        first = None
+        for a, b in zip_longest(self._snapshot_blocks(left), self._snapshot_blocks(right)):
+            if first is not None or a is None or b is None:
+                continue
+            position, x = a
+            _, y = b
+            if x != y:
+                first = position + next(
+                    (index for index, (u, v) in enumerate(zip(x, y)) if u != v),
+                    min(len(x), len(y)),
+                )
+        if first is None and left.size_bytes != right.size_bytes:
+            return min(left.size_bytes, right.size_bytes)
+        return first
+
     def compare(self, session_id: str, left_path: str | Path, right_path: str | Path) -> dict[str, Any]:
         session = self._session(session_id)
         left, right = self._admit_session_file(session, left_path), self._admit_session_file(session, right_path)
-        left_data, right_data = left.path.read_bytes(), right.path.read_bytes()
-        first = next((index for index, pair in enumerate(zip(left_data, right_data)) if pair[0] != pair[1]), None)
-        if first is None and len(left_data) != len(right_data):
-            first = min(len(left_data), len(right_data))
+        first = self._first_difference(left, right)
         comparison = "-compare:" + str(left.path) + "::" + str(right.path) + "::\\b"
         native = self._run_native(session, [str(self.admission.executable()), "-noui", "-nowarnings", comparison], ["fixed_010editor", "-noui", "-nowarnings", "-compare"])
-        record = {"kind": "010_native_compare", "left": left.record(), "right": right.record(), "identical": left_data == right_data, "first_difference_offset": first, "size_delta": len(right_data) - len(left_data), "native": native}
+        record = {"kind": "010_native_compare", "left": left.record(), "right": right.record(), "identical": first is None, "first_difference_offset": first, "size_delta": right.size_bytes - left.size_bytes, "native": native}
         self._write_evidence(session, record)
         return self._receipt(session, record)
 

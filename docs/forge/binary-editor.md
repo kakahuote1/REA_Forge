@@ -71,7 +71,9 @@ and `result.input` identifies the admitted source. The complete streamed digest
 must match the selected input, even when a page is full. A file can therefore
 still incur full reads. Results include overlapping matches and report truncation
 only if there is another match past the limit. Native comparisons, templates,
-edits and backups keep their existing per-session storage.
+edits and backups keep their existing per-session storage. The comparison
+preflight streams both files and checks both digests through EOF, including
+after the first difference. The native editor has its own memory usage.
 
 Static asset filtering is not an OS sandbox or a promise to execute arbitrary
 third-party scripts safely. The host adapter never executes the analyzed file.
