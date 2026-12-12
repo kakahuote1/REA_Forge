@@ -52,6 +52,7 @@ local labels, region={},nil
 function common.draw_text(_,_,text,_,x,y,w,h)
   labels[region..text]={x=x+w/2,y=y+h/2}
 end
+package.loaded["core.doc"]={save=forbidden}
 dofile(profile.."init.lua")
 local tree = require "plugins.treeview"
 local ui = dofile(profile.."plugins/forge_editor.lua")
@@ -187,11 +188,27 @@ print("PASS: Lite XL profile precedence and three Windows data layouts")
 
 -- Use an in-memory input/output stream and the native Doc:load/save methods.
 -- These cases describe upstream normalization, not byte-preserving recovery.
-local function roundtrip(input)
-  local saved = {}
+local function roundtrip(input, fault)
+  local saved, checks, writes = {}, 0, 0
   local function open(name, mode)
-    assert(name=="example.txt")
+    if mode=="rb" and writes>0 then
+      checks=checks+1
+      assert(name==(fault and "copy.txt" or "example.txt"))
+      if fault=="open" then return nil, "read unavailable" end
+      local body = table.concat(saved)
+      if fault=="extra" then body=body.."!" end
+      if fault=="mismatch" then body="!"..body:sub(2) end
+      local pos=1
+      return {close=function() return fault~="close" end, read=function(_,n)
+        if fault=="read" then return nil, "cannot read" end
+        if pos>#body then return nil end
+        local piece=body:sub(pos,pos+n-1)
+        pos=pos+#piece
+        return piece
+      end}
+    end
     if mode=="rb" then
+      assert(name=="example.txt")
       return {close=noop, lines=function()
         local cursor=1
         return function()
@@ -204,7 +221,13 @@ local function roundtrip(input)
       end}
     end
     assert(mode=="wb")
-    return {close=noop, write=function(_,line) saved[#saved+1]=line end}
+    writes=writes+1
+    if fault=="open-write" then return nil, "write unavailable" end
+    return {close=noop, write=function(_,line)
+      if fault=="write" then return nil,"disk full" end
+      saved[#saved+1]=line
+      return true
+    end}
   end
   local deps = {["core.object"]=require("core.object"), ["core.doc.highlighter"]=function()
     return {lines={},soft_reset=noop} end, ["core.syntax"]={get=noop}, core=core,
@@ -212,11 +235,29 @@ local function roundtrip(input)
   local env = setmetatable({io={open=open},require=function(k) return assert(deps[k],k) end},{__index=_G})
   local Doc=assert(loadfile(data.."/core/doc/init.lua","t",env))()
   Doc.reset_syntax=noop
+  deps["core.doc"]=Doc
+  deps["core.style"]=style
+  deps["core.config"]={plugins={},ignore_files={}}
+  for _=1,2 do assert(loadfile(profile.."init.lua","t",env))() end
   local doc=Doc("example.txt","X:\\example.txt",false)
+  if fault then
+    doc.clean_change_id=-1
+    local ok = pcall(doc.save,doc,"copy.txt","X:\\copy.txt")
+    assert(not ok and doc:is_dirty() and writes==1)
+    assert(doc.filename=="example.txt" and doc.abs_filename=="X:\\example.txt")
+    assert(checks==(fault=="open-write" and 0 or 1))
+    return
+  end
   doc:save()
-  assert(not doc:is_dirty())
+  assert(not doc:is_dirty() and writes==1 and checks==1)
   return table.concat(saved)
 end
+for _,fault in ipairs{"open-write","write","open","mismatch","extra","read","close"} do
+  roundtrip("changed\n",fault)
+end
+local many = string.rep("字",32768).."\r\nmore\r\n"
+assert(roundtrip(many)==many)
+print("PASS: 7 save failures, dirty status, original identity, long line and profile reload")
 assert(roundtrip("a \t\n")=="a \t\n")
 assert(roundtrip("测试\r\n")=="测试\r\n")
 assert(roundtrip("")=="\n")

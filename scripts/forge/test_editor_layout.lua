@@ -64,6 +64,7 @@ renderer={font={load=function() return {} end,group=function(arr) return arr[1] 
           draw_rect=function() end}
 package.loaded["core"] = api
 package.loaded["core.view"] = base
+package.loaded["core.doc"] = {save=old}
 package.loaded["core.logview"] = base:extend()
 package.loaded["core.style"] = style
 package.loaded["core.common"] = common
