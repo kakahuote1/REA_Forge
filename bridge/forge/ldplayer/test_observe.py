@@ -1,5 +1,7 @@
 """Pure observation boundaries. No emulator, ADB or management commands."""
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -27,11 +29,42 @@ class ObservationBoundaries(unittest.TestCase):
         running = observe.parse_row("2,雷电,1048,2048,1,327,412,1280,720,240")
         self.assertTrue(running["androidStarted"])
         self.assertEqual(running["runtime"], {"playerPid": 327, "vmPid": 412})
+        booting = observe.parse_row("6,Forge fresh,11018350,46014852,2,82840,-1,1280,720,240")
+        self.assertFalse(booting["androidStarted"])
+        self.assertEqual(booting["runtimeState"], 2)
+        self.assertEqual(booting["runtime"]["playerPid"], 82840)
 
     def test_unknown_list_shape_is_not_silently_admitted(self):
-        for row in ("2,bad,0", "2,old-seven-columns,0,0,0,-1,-1", "2,,0,0,0,0,0,1280,720,240", "2,bad\x01,0,0,0,0,0,1280,720,240", "2,unknown-state,0,0,2,-1,-1,1280,720,240"):
+        for row in ("2,bad,0", "2,old-seven-columns,0,0,0,-1,-1", "2,,0,0,0,0,0,1280,720,240", "2,bad\x01,0,0,0,0,0,1280,720,240", "2,unknown-state,0,0,9,-1,-1,1280,720,240"):
             with self.assertRaises(ValueError):
                 observe.parse_row(row)
+
+    def test_registered_disk_identity_matches_creation_but_rejects_replacements(self):
+        with tempfile.TemporaryDirectory(prefix="forge-owned-") as selected:
+            root = Path(selected)
+            private = root / "private"
+            instance = root / "vms/leidian6"
+            instance.mkdir(parents=True)
+            descriptor = instance / "leidian.vbox"
+            descriptor.write_text('<VirtualBox><Machine uuid="{20160302-aaaa-aaaa-31e2-000000000006}"><MediaRegistry><HardDisks><HardDisk type="Normal" location="data.vmdk"/></HardDisks></MediaRegistry></Machine></VirtualBox>')
+            data = instance / "data.vmdk"
+            sdcard = instance / "sdcard.vmdk"
+            data.write_bytes(b"inert data")
+            sdcard.write_bytes(b"inert sdcard")
+            _, directory, marker = observe.coordinates(root, 6, private)
+            record = {"kind": "forge-created-ldplayer", "schema": 1, "index": 6,
+                      "anchors": [directory, observe.physical(data), observe.physical(sdcard)]}
+            marker.parent.mkdir(parents=True)
+            marker.write_text(json.dumps(record), encoding="ascii")
+            def inspect():
+                row = observe.parse_row("6,case,0,0,0,-1,-1,1280,720,240")
+                return observe.observe_instance(root, row, private_root=private)
+            generation = hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            self.assertEqual(inspect()["physicalGeneration"], generation)
+            sdcard.rename(instance / "previous.vmdk")
+            sdcard.write_bytes(b"replacement")
+            with self.assertRaisesRegex(ValueError, "disk physical identity"):
+                inspect()
 
     def test_generation_uses_physical_anchor_not_display_name(self):
         with tempfile.TemporaryDirectory(prefix="forge-ld-identity-") as selected:

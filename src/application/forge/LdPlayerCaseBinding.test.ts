@@ -39,6 +39,18 @@ it("only invalidates in-flight observations of the selected instance", async () 
   await owner.close();
 });
 
+it("invalidates a case when the same disks appear under a different machine UUID", async () => {
+  const { port, owner } = fixture();
+  const { binding } = await owner.openCase(2);
+  vi.mocked(port.inspect).mockResolvedValueOnce({
+    ...observed,
+    machineUuid: "{20160302-aaaa-aaaa-31e2-000000000003}",
+  });
+  await expect(owner.requireCase(binding.caseId)).rejects.toThrow("replaced");
+  await expect(owner.requireCase(binding.caseId)).rejects.toThrow("unknown or closed");
+  await owner.close();
+});
+
 it("never reactivates an old case after a mismatched observation", async () => {
   const { port, owner } = fixture();
   const { binding } = await owner.openCase(2);

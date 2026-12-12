@@ -11,6 +11,7 @@ import sys
 import xml.etree.ElementTree as xml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common.paths import PRIVATE_ROOT
 from common.process_identity import process_start
 from common.static_files import identity, pinned, read_json, read_operator_configuration, run_native
 
@@ -37,7 +38,7 @@ def parse_row(line: str) -> dict:
     # This pinned LDPlayer9 reports ten fields. Parsing the old seven-field
     # layout greedily absorbs handles/state into the title and treats DPI as
     # a VM PID. Bind this producer to its observed/documented layout only.
-    match = re.fullmatch(r"([0-9]+),(.*),(-?[0-9]+),(-?[0-9]+),([01]),(-?[0-9]+),(-?[0-9]+),([0-9]+),([0-9]+),([0-9]+)", line)
+    match = re.fullmatch(r"([0-9]+),(.*),(-?[0-9]+),(-?[0-9]+),([012]),(-?[0-9]+),(-?[0-9]+),([0-9]+),([0-9]+),([0-9]+)", line)
     if not match:
         raise ValueError("unrecognized pinned LDPlayer list2 row")
     index, name, top, bind, started, player, vm, width, height, dpi = match.groups()
@@ -48,13 +49,40 @@ def parse_row(line: str) -> dict:
             "runtimeState": int(started), "display": {"width": int(width), "height": int(height), "dpi": int(dpi)}}
 
 
-def observe_instance(root: Path, row: dict) -> dict:
+def coordinates(root, index, private_root):
+    instance = Path(root) / "vms" / ("leidian" + str(index))
+    directory = physical(instance, directory=True)
+    key = hashlib.sha256(json.dumps(directory, sort_keys=True).encode()).hexdigest()
+    return instance, directory, private_root / "work/ldplayer-state/created" / (str(index) + "-" + key + ".json")
+
+
+def registered_disks(instance, directory, marker, index):
+    if not marker.exists():
+        return None
+    physical(marker)
+    record = read_json(marker, 65536)
+    if (record.get("kind") != "forge-created-ldplayer" or record.get("schema") != 1
+            or record.get("index") != index or len(record.get("anchors", [])) != 3
+            or record["anchors"][0] != directory):
+        raise ValueError("created-instance identity owner differs")
+    for name, anchor in zip(("data.vmdk", "sdcard.vmdk"), record["anchors"][1:]):
+        if physical(instance / name) != anchor:
+            raise ValueError("created-instance disk physical identity changed")
+    return record
+
+
+def registered_generation(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def observe_instance(root: Path, row: dict, *, private_root=PRIVATE_ROOT) -> dict:
     index = row["index"]
     if not 1 <= index <= 9999:
         raise ValueError("only an exact nonzero LDPlayer instance is admitted")
-    instance = root / "vms" / f"leidian{index}"
+    instance, directory, marker = coordinates(root, index, private_root)
+    record = registered_disks(instance, directory, marker, index)
     descriptor = instance / "leidian.vbox"
-    anchors = [physical(instance, directory=True), physical(descriptor)]
+    anchors = [directory, physical(descriptor)]
     with descriptor.open("rb") as stream:
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
@@ -90,7 +118,14 @@ def observe_instance(root: Path, row: dict) -> dict:
     runtime = row["runtime"]
     runtime["playerStartTicks"] = process_start(runtime["playerPid"] or 0)
     runtime["vmStartTicks"] = process_start(runtime["vmPid"] or 0)
-    generation = hashlib.sha256(json.dumps({"index": index, "machineUuid": machine_uuid.lower(), "anchors": anchors}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if record is None:
+        generation = registered_generation({"index": index, "machineUuid": machine_uuid.lower(), "anchors": anchors})
+    else:
+        if any(anchor not in record["anchors"][1:] for anchor in anchors[2:]):
+            raise ValueError("created-instance descriptor points at an unowned writable disk")
+        if registered_disks(instance, directory, marker, index) != record:
+            raise ValueError("created-instance marker changed during observation")
+        generation = registered_generation(record)
     return {"index": index, "name": row["name"], "physicalGeneration": generation, "machineUuid": machine_uuid.lower(), "androidStarted": row["androidStarted"], "runtime": runtime,
             "identityEvidence": {"anchors": anchors, "descriptorSha256": hashlib.sha256(raw).hexdigest(), "processCreationClock": "Windows FILETIME100ns since1601; unavailable is null", "runtimeState": row["runtimeState"], "display": row["display"], "list2Layout": "index,title,top,bind,started,playerPid,vmPid,width,height,dpi"}}
 

@@ -12,6 +12,7 @@ export interface LdPlayerCase {
   readonly caseId: string;
   readonly instanceIndex: number;
   readonly physicalGeneration: string;
+  readonly machineUuid: string;
 }
 
 /** An instance case is not a lease to signal a PID or assume an Android boot generation. */
@@ -55,6 +56,7 @@ export class LdPlayerCaseBinding {
       caseId: randomUUID(),
       instanceIndex: index,
       physicalGeneration: observation.physicalGeneration,
+      machineUuid: observation.machineUuid,
     });
     this.#cases.set(binding.caseId, binding);
     return { binding, observation };
@@ -80,7 +82,8 @@ export class LdPlayerCaseBinding {
       throw unavailable("The LDPlayer case closed during observation");
     if (
       observation.index !== binding.instanceIndex ||
-      observation.physicalGeneration !== binding.physicalGeneration
+      observation.physicalGeneration !== binding.physicalGeneration ||
+      observation.machineUuid !== binding.machineUuid
     ) {
       this.invalidateInstance(binding.instanceIndex);
       throw unavailable(

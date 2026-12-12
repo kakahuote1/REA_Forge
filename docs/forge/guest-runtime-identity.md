@@ -69,6 +69,29 @@ process creation metadata remains unknown. Closing this adapter releases its
 query helper, not an emulator instance. This case identity does not authorize
 Android execution, signal a PID, or attest an Android boot.
 
+For a registered instance, both observation paths derive the physical
+generation from the same directory, data and SD card identities. Compare the
+machine UUID independently on every case read. A stale marker, replaced disk
+or descriptor pointing at an unregistered writable disk cannot prove continuity.
+An older case using only descriptor identity must be reopened.
+
+### Replay the private identity evidence
+
+With `REA_FORGE_DATA_ROOT` set, run the following from the checkout. Supply
+filenames relative to its `evidence` subdirectory, in order:
+
+```sh
+node scripts/forge/verify-case-history.mjs <foundation.json> <job-boundary.json> <device.json> <recovery.json>
+```
+
+The verifier reads retained records only. It checks a single bridge generation,
+the transferred fixture, the worker, guard and target process creation times,
+and the same registered emulator before and after an interruption. It checks
+the retained CLI receipt against the recorded MCP readback. It does not
+authenticate the original writer, start a guest, or confirm current readiness.
+A failed job can pass the ownership checks without passing the analysis.
+An interrupted preparation cannot count as an online device.
+
 The shared management application defines one-shot, expiring proposals,
 revalidation, single-action serialization and incident latching. Deletion,
 reset and overwrite require a separate trusted confirmation port with an exact
