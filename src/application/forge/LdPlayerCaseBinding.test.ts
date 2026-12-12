@@ -25,3 +25,26 @@ it("refuses a mismatched index and late observations after close", async () => {
   vi.mocked(port.inspect).mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
   const pending = owner.openCase(2); const rejected = expect(pending).rejects.toThrow("closed"); await owner.close(); settle(observed); await rejected;
 });
+
+it("only invalidates in-flight observations of the selected instance", async () => {
+  const { port, owner } = fixture();
+  vi.mocked(port.inspect).mockImplementation(async (index) => ({ ...observed, index }));
+  const previous = owner.openCase(2);
+  const unrelated = owner.openCase(3);
+  owner.invalidateInstance(2);
+  await expect(previous).rejects.toThrow("invalidated");
+  const other = await unrelated;
+  expect((await owner.requireCase(other.binding.caseId)).binding).toBe(other.binding);
+  expect(port.close).not.toHaveBeenCalled();
+  await owner.close();
+});
+
+it("never reactivates an old case after a mismatched observation", async () => {
+  const { port, owner } = fixture();
+  const { binding } = await owner.openCase(2);
+  vi.mocked(port.inspect).mockResolvedValueOnce({ ...observed, index: 3 });
+  await expect(owner.requireCase(binding.caseId)).rejects.toThrow("replaced");
+  await expect(owner.requireCase(binding.caseId)).rejects.toThrow("unknown or closed");
+  expect(port.inspect).toHaveBeenCalledTimes(2);
+  await owner.close();
+});

@@ -1,5 +1,8 @@
 # Native integration and delivery
 
+See the [Chinese operator quick reference](operator-zh.md) for the entry point,
+representative file workflows, and explicitly incomplete groups.
+
 This fork extends REA's existing composition, contracts, application services,
 CLI/MCP adapters, Evidence, setup and bundled skill. It does not embed the old
 router, add an agent loop, or require one persistent MCP server per engine.

@@ -23,6 +23,7 @@ export interface GuestCaseBinding {
 /** Identity must come from the authenticated transport, never request fields. */
 export class GuestRuntimeBinding {
   readonly #cases = new Map<string, GuestCaseBinding>();
+  #generation = Symbol();
   #closed = false;
   constructor(
     readonly guestId: string,
@@ -42,7 +43,10 @@ export class GuestRuntimeBinding {
   }
 
   async openCase(signal?: AbortSignal): Promise<GuestCaseBinding> {
+    const generation = this.#generation;
     const runtime = await this.inspect(signal);
+    if (generation !== this.#generation || this.#closed)
+      throw unavailable("Guest identity was invalidated during observation");
     const binding = Object.freeze({
       caseId: randomUUID(),
       runtime: Object.freeze(runtime),
@@ -61,10 +65,12 @@ export class GuestRuntimeBinding {
     const current = await this.inspect(signal);
     if (this.#cases.get(caseId) !== selected)
       throw unavailable("The case closed during runtime observation");
-    if (JSON.stringify(current) !== JSON.stringify(selected.runtime))
+    if (JSON.stringify(current) !== JSON.stringify(selected.runtime)) {
+      this.invalidateCases();
       throw unavailable(
         "Guest runtime generation changed; the old case cannot authorize new work",
       );
+    }
     return selected;
   }
 
@@ -73,11 +79,12 @@ export class GuestRuntimeBinding {
   }
   /** A hypervisor cutover revokes cases without closing the borrowed guest transport. */
   invalidateCases(): void {
+    this.#generation = Symbol();
     this.#cases.clear();
   }
   async close(): Promise<void> {
     this.#closed = true;
-    this.#cases.clear();
+    this.invalidateCases();
     await this.transport.close();
   }
 }

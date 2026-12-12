@@ -15,7 +15,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.hard_deny_policy import HardDenyPolicy
-from common.paths import PRIVATE_ROOT
+from common.paths import CONFIG_PATH, PRIVATE_ROOT
 from java.configuration import configuration, pinned_engine, sha256, worker_classes
 
 MAX_INPUT = 64 * 1024 * 1024
@@ -79,11 +79,28 @@ def verify_selected_class(source: Path, requested: str) -> None:
 
 
 class Transaction:
-    def __init__(self) -> None:
+    def __init__(self, request: Path, operation: str) -> None:
+        # OwnedStaticHelper closes this exact private root after the process tree
+        # has stopped, including cancellation. Never clean up by a name glob.
+        owner = request.parent
+        if (operation not in OPERATIONS or request.name != "request.json"
+                or not owner.name.startswith("forge-java-request-")
+                or owner.parent != PRIVATE_ROOT / "tmp"
+                or CONFIG_PATH != owner / "configuration.json"
+                or request.resolve(strict=True) != request or not request.is_file()
+                or CONFIG_PATH.resolve(strict=True) != CONFIG_PATH):
+            raise ValueError("Java request must belong to the selected private runtime")
+        self.operation = operation
         self.config = configuration()
-        self.root = PRIVATE_ROOT / "work" / "java" / secrets.token_hex(16)
+        tag = secrets.token_hex(16)
+        self.scratch = owner / tag
+        self.scratch.mkdir()
+        (self.scratch / "tmp").mkdir()
+        self.root = PRIVATE_ROOT / "work" / "java" / tag
         self.root.mkdir(parents=True)
-        for name in ("inputs", "outputs", "logs", "tmp"):
+        self.workspace = self.root if operation == "forge_edit_java" else self.scratch
+        (self.workspace / "inputs").mkdir()
+        for name in ("outputs", "logs"):
             (self.root / name).mkdir()
         self.originals: list[dict] = []
         self.native: list[dict] = []
@@ -105,7 +122,7 @@ class Transaction:
             raise ValueError("Java input is not an admitted bounded file")
         identity = {"path": str(path), "sha256": sha256(path), "size_bytes": path.stat().st_size, "is_pe": False}
         self.originals.append(identity)
-        folder = self.root / "inputs" / secrets.token_hex(8)
+        folder = self.workspace / "inputs" / secrets.token_hex(8)
         folder.mkdir()
         copied = folder / path.name
         shutil.copyfile(path, copied)
@@ -116,7 +133,7 @@ class Transaction:
     def run(self, argv: list[str], *, payload: dict | None = None, environment: dict | None = None) -> str:
         tag = secrets.token_hex(8)
         log = self.root / "logs" / (tag + ".log")
-        request = self.root / "tmp" / (tag + ".json")
+        request = self.scratch / "tmp" / (tag + ".json")
         request.write_text(json.dumps(payload or {}), encoding="utf-8")
         started = time.monotonic()
         env = {key: value for key, value in os.environ.items()
@@ -149,7 +166,7 @@ class Transaction:
 
     def java_command(self) -> list[str]:
         return [str(self.engine("java")), "-Xmx512m", "-Dfile.encoding=UTF-8",
-                f"-Djava.io.tmpdir={self.root / 'tmp'}", "-Djava.net.useSystemProxies=false"]
+                f"-Djava.io.tmpdir={self.scratch / 'tmp'}", "-Djava.net.useSystemProxies=false"]
 
     def recaf(self, operation: str, arguments: dict) -> dict:
         token = secrets.token_hex(24)
@@ -157,7 +174,7 @@ class Transaction:
         classes = worker_classes("recaf")
         text = self.run(self.java_command() + ["-cp", os.pathsep.join((str(classes), str(jar))), "forge.recaf.Worker"],
                         payload={"token": token, "operation": operation, **arguments},
-                        environment={"REA_FORGE_JAVA_TOKEN": token, "REA_FORGE_JAVA_WORKSPACE": str(self.root)})
+                        environment={"REA_FORGE_JAVA_TOKEN": token, "REA_FORGE_JAVA_WORKSPACE": str(self.workspace)})
         # JVM warnings can precede the one worker JSON record.
         start = text.find('{"ok":')
         value = json.loads(text[start:] if start >= 0 else text)
@@ -166,7 +183,7 @@ class Transaction:
         return value["data"]
 
     def class_tree(self, source: Path, class_name: str) -> tuple[Path, Path]:
-        tree = self.root / "tmp" / "class-tree"
+        tree = self.scratch / "tmp" / "class-tree"
         tree.mkdir()
         if source.suffix.lower() == ".class":
             output = tree / (class_name + ".class")
@@ -260,7 +277,7 @@ class Transaction:
         return {"engine": engine, "class_name": class_name, "files": rendered}
 
     def execute(self, operation: str, values: dict) -> dict:
-        if operation not in OPERATIONS:
+        if operation != self.operation:
             raise ValueError("unknown Java operation")
         class_name = values.get("class_name")
         if class_name is not None and not CLASS.fullmatch(class_name):
@@ -318,7 +335,7 @@ def main() -> None:
         value = json.loads(request.read_text(encoding="utf-8"))
         if not isinstance(value, dict) or set(value) != {"operation", "arguments"} or not isinstance(value["arguments"], dict):
             raise ValueError("malformed static Java request")
-        report = Transaction().execute(value["operation"], value["arguments"])
+        report = Transaction(request, value["operation"]).execute(value["operation"], value["arguments"])
         print(json.dumps({"ok": True, "value": report}, ensure_ascii=False), flush=True)
     except Exception as cause:
         print(json.dumps({"ok": False, "error": {"kind": type(cause).__name__, "message": str(cause)}}), flush=True)

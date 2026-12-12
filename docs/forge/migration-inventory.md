@@ -42,3 +42,25 @@ not-inference-verified statuses remain distinct. Missing rows default to
 `not-migrated`. Counts are per release adapter, not per independently tested tool.
 
 Run `python -B -I scripts/forge/test_inventory_legacy.py` for the offline checks.
+
+## Preserve human editor data separately
+
+`python -B -I scripts/forge/preserve-workbench.py --scripts <absolute-workbench-scripts-directory>`
+reads only the named editor collections, metadata, content store, trash,
+drafts and version history. It stores opaque SHA-256 objects and a relative
+path manifest in the ignored `.forge-local/workbench-preserved` directory.
+Keep this directory private. This is a point-in-time archive, not an active
+workspace, a client registration or permission to retire the original.
+
+The command refuses redirected paths, hard-linked files, overlapping roots,
+oversized trees, broken history/draft references and changed sources. It reads
+each retained object back and repeats inventory before publishing the manifest.
+Existing objects are never overwritten. After interruption, keep any unmatched
+object for inspection; only a verified manifest represents a complete snapshot.
+Each file is limited to 4 MiB, each tree to 32 MiB and 4096 entries. Unselected
+top-level items (including run records, imports and TypeScript configuration)
+and nested dependency or Git directories remain with their original owner.
+An archive does not clear those dependencies. Use
+`python -B -I scripts/forge/test_preserve_workbench.py` for synthetic checks.
+The separate headless layout fixture is `texlua scripts/forge/test_editor_layout.lua`;
+it exercises mock font metrics and does not launch Lite XL.

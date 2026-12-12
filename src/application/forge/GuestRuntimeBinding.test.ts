@@ -120,3 +120,27 @@ it("explicit hypervisor cutover revokes even an identically restored in-guest ge
   binding.invalidateCases(); await expect(binding.requireCase(selected.caseId)).rejects.toThrow("unknown or closed");
   expect(port.inspect).toHaveBeenCalledTimes(1); await binding.close();
 });
+
+it("revokes pending observations without closing a borrowed service", async () => {
+  const { port, binding } = fixture();
+  const pending = binding.openCase();
+  binding.invalidateCases();
+  await expect(pending).rejects.toThrow("invalidated");
+  const current = await binding.openCase();
+  const other = await binding.openCase();
+  binding.closeCase(current.caseId);
+  expect(await binding.requireCase(other.caseId)).toBe(other);
+  expect(port.close).not.toHaveBeenCalled();
+  await binding.close();
+  expect(port.close).toHaveBeenCalledTimes(1);
+});
+
+it("does not restore revoked authority when old identity reappears", async () => {
+  const { port, binding } = fixture();
+  const { caseId } = await binding.openCase();
+  port.inspect.mockResolvedValueOnce({ ...observation, computerName: "other" });
+  await expect(binding.requireCase(caseId)).rejects.toThrow("generation changed");
+  await expect(binding.requireCase(caseId)).rejects.toThrow("unknown or closed");
+  expect(port.inspect).toHaveBeenCalledTimes(2);
+  await binding.close();
+});

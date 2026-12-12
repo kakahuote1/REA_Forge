@@ -17,6 +17,7 @@ export interface LdPlayerCase {
 /** An instance case is not a lease to signal a PID or assume an Android boot generation. */
 export class LdPlayerCaseBinding {
   readonly #cases = new Map<string, LdPlayerCase>();
+  readonly #opening = new Set<{ index: number }>();
   #closed = false;
   constructor(private readonly transport: LdPlayerObservationPort) {}
 
@@ -32,8 +33,17 @@ export class LdPlayerCaseBinding {
       throw unavailable(
         "Select one existing nonzero LDPlayer instance; instance0 is not in scope",
       );
-    const observation = await this.transport.inspect(index, signal);
-    this.#active(signal);
+    const pending = { index };
+    this.#opening.add(pending);
+    let observation: LdPlayerInstanceObservation;
+    try {
+      observation = await this.transport.inspect(index, signal);
+      this.#active(signal);
+      if (!this.#opening.has(pending))
+        throw unavailable("Instance invalidated during observation");
+    } finally {
+      this.#opening.delete(pending);
+    }
     if (
       observation.index !== index ||
       !/^[a-f0-9]{64}$/u.test(observation.physicalGeneration)
@@ -71,10 +81,12 @@ export class LdPlayerCaseBinding {
     if (
       observation.index !== binding.instanceIndex ||
       observation.physicalGeneration !== binding.physicalGeneration
-    )
+    ) {
+      this.invalidateInstance(binding.instanceIndex);
       throw unavailable(
         "LDPlayer instance was replaced; old case authority is invalid",
       );
+    }
     return { binding, observation };
   }
 
@@ -82,11 +94,14 @@ export class LdPlayerCaseBinding {
     this.#cases.delete(caseId);
   }
   invalidateInstance(index: number): void {
+    for (const pending of this.#opening)
+      if (pending.index === index) this.#opening.delete(pending);
     for (const [key, value] of this.#cases)
       if (value.instanceIndex === index) this.#cases.delete(key);
   }
   async close(): Promise<void> {
     this.#closed = true;
+    this.#opening.clear();
     this.#cases.clear();
     await this.transport.close();
   }

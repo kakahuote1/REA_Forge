@@ -55,8 +55,12 @@ archive expansion, source counts, process duration and memory are bounded.
 Format coverage and cross-engine source agreement are not semantic-equivalence
 proofs, and static calls do not resolve all reflection or dynamic dispatch.
 
-Retained inputs, derived artifacts, native logs and receipts live in ignored
-`.forge-local/work/java`. Each public call owns a fresh helper and process
+Edit inputs, derived artifacts, native logs and receipts live in ignored
+`.forge-local/work/java`. Read-only inputs and dependency copies, class trees,
+native request payloads and JVM temporary files belong to the private request
+directory. Its existing cleanup lease waits for owned processes to stop before
+removing that directory. A read receipt identifies the original, not a retained
+backup. Earlier workspaces are not swept. Each public call owns a fresh helper and process
 family using REA's supervisor; optional discovery performs no engine startup.
 The helper's owner deadline is 55 seconds and each native call has a 30-second
 deadline. These restrictions do not constitute an operating-system sandbox.
