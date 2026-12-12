@@ -1,5 +1,21 @@
 # Verified downstream scope
 
+## Java read-only retention, 2026-12-12
+
+Run `node scripts/forge/verify-java-retention.mjs` from a built package with
+`REA_FORGE_STATIC_CONFIG` and `REA_FORGE_DATA_ROOT` set. On Windows the check
+first verifies the packaged native process component, which a successful
+tool listing alone does not exercise. It compiles a small source fixture
+without annotation processing, never runs it, and selects a disposable
+data root for one stdio server.
+
+A read, cancellation after observing a byte-identical staging copy, and
+another read passed on Windows. The two successful javap calls reported
+completed waits and matching log hashes. The input was unchanged, no
+request directories remained, and retained files contained neither a
+class file nor a copy of its bytes. This is a single-class fixture, not
+a guarantee about other engines or archive workloads.
+
 ## Operator configuration and LDPlayer observation closure, 2026-10-26
 
 Nine older helper consumers now use the same explicit configuration-owner
