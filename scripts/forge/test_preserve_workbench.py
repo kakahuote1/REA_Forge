@@ -213,6 +213,37 @@ class PreservationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "object content"):
             api["compare"](self.src, self.out, snapshot)
 
+    def test_history_matches_exact_document_without_reopening_source(self):
+        history = self.src / ".history"
+        (history / "one.json").unlink()
+        doc = "projects/草稿.md"
+        folder = history / doc
+        folder.mkdir(parents=True)
+        base = {"relative_path": doc, "sha256": self.hash, "size": 5}
+        (folder / "v1.json").write_text(json.dumps({**base, "history_id": "v1"}))
+        (folder / "v1.content").write_bytes(b"first")
+        record = {**base, "history_id": "v2", "cas_sha256": self.hash}
+        (folder / "v2.json").write_text(json.dumps(record))
+        identity = self.run_copy()["snapshot"]
+        inspect = api["inspect_history"]
+        check = inspect(self.out, identity)
+        self.assertEqual((check["history"], check["sidecar_only"], check["distinct_contents"]), (2, 1, 1))
+        self.assertNotIn(doc, json.dumps(check, ensure_ascii=False))
+        for field, bad in (("size", 4), ("relative_path", "other"), ("history_id", "v3"), ("sha256", "0"*64)):
+            with self.subTest(field=field):
+                (folder / "v2.json").write_text(json.dumps({**record, field: bad}))
+                with self.assertRaises(ValueError):
+                    inspect(self.out, self.run_copy()["snapshot"])
+
+        self.src.rename(self.root / "offline")
+        result = inspect(self.out, identity, doc)
+        self.assertEqual([entry["version"] for entry in result["versions"]], ["v1", "v2"])
+        with self.assertRaises(ValueError):
+            inspect(self.out, identity, "../" + doc)
+        (self.out / "objects" / self.hash).write_bytes(b"later")
+        with self.assertRaises(ValueError):
+            inspect(self.out, identity)
+
     def test_reject_unstable_source_before_publishing(self):
         original = api["catalog"]
         def mutate(root, **options):

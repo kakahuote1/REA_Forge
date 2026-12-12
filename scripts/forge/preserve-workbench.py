@@ -248,6 +248,54 @@ def read_object(objects, info):
     return body
 
 
+def history_index(store, identity):
+    """Read-only lookup table. Metadata never selects any filesystem path."""
+    plan = verified_plan(store, identity)
+    files = plan["files"]
+    objects = store / "objects"
+    rows, unique = [], set()
+    for name, info in files.items():
+        if not name.startswith(".history/") or not name.endswith(".json"):
+            continue
+        if info["bytes"] > 256 * 1024:
+            raise ValueError("oversized editor history record")
+        meta = json.loads(read_object(objects, info), object_pairs_hook=unique_keys)
+        if not isinstance(meta, dict):
+            raise ValueError("invalid history metadata")
+        path, version = meta.get("relative_path"), meta.get("history_id")
+        digest, size = meta.get("sha256"), meta.get("size")
+        if (not isinstance(path, str) or not isinstance(version, str) or not version
+                or "/" in version or name != ".history/" + path + "/" + version + ".json"
+                or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+                or type(size) is not int or not 0 <= size <= MAX_FILE):
+            raise ValueError("history does not match its archived location")
+        sidecar = files.get(name[:-5] + ".content")
+        cas = meta.get("cas_sha256")
+        entry = {"sha256": digest, "bytes": size}
+        if ((sidecar is not None and sidecar != entry)
+                or (cas is None and sidecar is None)
+                or (cas is not None and (cas != digest or files.get(".cas/sha256/" + digest) != entry))):
+            raise ValueError("history content or size mismatch")
+        if digest not in unique:
+            read_object(objects, entry)
+            unique.add(digest)
+        rows.append({"file": path, "version": version, **entry, "cas": cas is not None})
+    return sorted(rows, key=lambda row: (row["file"], row["version"]))
+
+def inspect_history(store, identity, file=None):
+    rows = history_index(store, identity)
+    if file is not None:
+        entries = [{k: row[k] for k in ("version", "bytes", "sha256")} for row in rows if row["file"] == file]
+        if not entries:
+            raise ValueError("no history for this exact relative path")
+        return {"snapshot": identity, "versions": entries}
+    return {"snapshot": identity, "history": len(rows),
+            "documents": len({row["file"] for row in rows}),
+            "distinct_contents": len({row["sha256"] for row in rows}),
+            "sidecar_only": sum(not row["cas"] for row in rows),
+            "retirement_authorized": False}
+
+
 def compare(source, store, identity, *, include_records=False):
     """Check current selected files and archive objects without writing either tree."""
     if not store.is_relative_to(LOCAL) or source.is_relative_to(store) or store.is_relative_to(source):
@@ -308,6 +356,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--scripts", type=Path)
+    mode.add_argument("--history", metavar="SNAPSHOT_SHA256",
+                      help="validate archived versions and report counts without reading original files")
+    parser.add_argument("--document", help="with --history, list version IDs and digests for one exact relative path")
     parser.add_argument("--compare", metavar="SNAPSHOT_SHA256",
                         help="read only: check selected documents against a trusted snapshot")
     parser.add_argument("--include-records", action="store_true",
@@ -315,6 +366,8 @@ if __name__ == "__main__":
     mode.add_argument("--rehearse", metavar="SNAPSHOT_SHA256",
                       help="temporarily reconstruct and verify one archive, without reading the source")
     args = parser.parse_args()
+    if args.document is not None and args.history is None:
+        parser.error("--document requires --history")
     if args.include_records and not args.scripts:
         parser.error("--include-records requires --scripts")
     if args.compare is not None and not args.scripts:
@@ -323,7 +376,9 @@ if __name__ == "__main__":
         parser.error("specify the workbench/scripts directory")
     try:
         store = LOCAL / "workbench-preserved"
-        if args.rehearse is not None:
+        if args.history is not None:
+            result = inspect_history(store, args.history, args.document)
+        elif args.rehearse is not None:
             directory(LOCAL / "tmp", create=True)
             result = rehearse(store, args.rehearse, LOCAL / "tmp")
         elif args.compare is not None:

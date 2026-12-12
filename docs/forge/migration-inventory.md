@@ -90,6 +90,12 @@ files and empty folders in new private scratch, verifies the reconstructed
 tree and history/draft links, and releases only that scratch. It does not
 read the old workspace, launch scripts or replace an existing library.
 The snapshot ID must come from a trusted record, not directory discovery.
+With `--history <snapshot-sha256>` instead, check version IDs and document
+paths against metadata locations, sizes, content references and actual stored
+bytes. The default is a count-only report; append `--document <relative-path>`
+for version IDs, byte lengths and SHA-256 object identities of one exact
+document. This is read-only and does not print document contents. A repeated
+content digest can legitimately appear in more than one saved version.
 Skipped items are still outside the guarantee. Use
 `python -B -I scripts/forge/test_preserve_workbench.py` for synthetic checks.
 The separate headless layout fixture is `texlua scripts/forge/test_editor_layout.lua`;
