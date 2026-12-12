@@ -180,6 +180,7 @@ export class OwnedStaticHelper<
           command: configuration.python,
           arguments: [
             "-I",
+            "-B", // Isolated Python ignores PYTHONDONTWRITEBYTECODE.
             "-S",
             "-X",
             "utf8",
