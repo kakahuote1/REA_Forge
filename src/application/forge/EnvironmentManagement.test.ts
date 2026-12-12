@@ -146,6 +146,103 @@ it("does not let concurrent inspections exceed the proposal limit", async () => 
   await owner.close();
 });
 
+it("revokes a silent confirmation on close even if the UI ignores abort", async () => {
+  const { owner, port } = fixture();
+  const proposal = await owner.prepare(intent);
+  let started!: (value: AbortSignal | undefined) => void;
+  const shown = new Promise<AbortSignal | undefined>((resolve) => { started = resolve; });
+  const result = owner.execute(proposal.proposalId, {
+    confirm: (_, signal) => { started(signal); return new Promise<never>(() => {}); },
+  });
+  const rejected = expect(result).rejects.toThrow("closed");
+  const lifetime = await shown;
+  await owner.close();
+  await rejected;
+  expect(lifetime?.aborted).toBe(true);
+  expect(port.applyOne).not.toHaveBeenCalled();
+}, 2000);
+
+it("cancels an open prompt and cannot use a late answer on the next turn", async () => {
+  const { owner, port } = fixture();
+  const proposal = await owner.prepare(intent);
+  const abort = new AbortController();
+  let answer!: () => void;
+  let opened!: () => void;
+  const shown = new Promise<void>((resolve) => { opened = resolve; });
+  const pending = owner.execute(proposal.proposalId, {
+    confirm: () => new Promise((resolve) => {
+      answer = () => resolve({ action: "accept", typedTarget: intent.objectName });
+      opened();
+    }),
+  }, abort.signal);
+  await shown;
+  const rejected = expect(pending).rejects.toThrow("cancelled");
+  abort.abort();
+  await rejected;
+  answer();
+  const next = await owner.prepare(intent);
+  await expect(owner.execute(next.proposalId)).rejects.toThrow("separate trusted");
+  expect(port.applyOne).not.toHaveBeenCalled();
+  await owner.close();
+}, 2000);
+
+it("expires a stalled prompt and ignores a late exact confirmation", async () => {
+  vi.useFakeTimers();
+  const { owner, port } = fixture();
+  try {
+    const proposal = await owner.prepare(intent);
+    let answer!: () => void;
+    const pending = owner.execute(proposal.proposalId, {
+      confirm: () => new Promise((resolve) => {
+        answer = () => resolve({ action: "accept", typedTarget: intent.objectName });
+      }),
+    });
+    const declined = expect(pending).rejects.toThrow("expired");
+    await vi.advanceTimersByTimeAsync(600_000);
+    await declined;
+    answer();
+    await expect(owner.execute(proposal.proposalId, confirmed)).rejects.toThrow("consumed");
+    expect(port.applyOne).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    await owner.close();
+    vi.useRealTimers();
+  }
+}, 2000);
+
+it("cancels a queued request promptly without opening a gap in the writer queue", async () => {
+  const { owner, port } = fixture();
+  const first = await owner.prepare(intent);
+  const second = await owner.prepare(intent);
+  const third = await owner.prepare(intent);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  vi.mocked(port.applyOne).mockImplementationOnce(async () => {
+    await gate;
+    return { applied: true };
+  });
+  const one = owner.execute(first.proposalId, confirmed);
+  const controller = new AbortController();
+  const prompt = vi.fn(async () => ({ action: "accept" as const, typedTarget: intent.objectName }));
+  const two = owner.execute(second.proposalId, { confirm: prompt }, controller.signal);
+  const three = owner.execute(third.proposalId, { confirm: prompt });
+  const rejected = expect(two).rejects.toThrow("cancelled");
+  try {
+    await vi.waitFor(() => expect(port.applyOne).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await rejected;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(prompt).not.toHaveBeenCalled();
+    expect(port.applyOne).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+    await Promise.allSettled([one, two, three]);
+    await owner.close();
+  }
+  expect(port.applyOne).toHaveBeenCalledTimes(2);
+  expect(prompt).toHaveBeenCalledTimes(1);
+}, 3000);
+
 it("keeps cleanup ownership when closing fails and allows only a cleanup retry", async () => {
   const { port, owner } = fixture();
   vi.mocked(port.close).mockRejectedValueOnce(new Error("cleanup incomplete"));

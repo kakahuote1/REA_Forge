@@ -90,6 +90,7 @@ export class EnvironmentManagement {
   readonly #proposals = new Map<string, PreparedEnvironmentManagement>();
   #turn: Promise<void> = Promise.resolve();
   #closed = false;
+  readonly #shutdown = new AbortController();
   #incident = false;
   #closing: Promise<void> | undefined;
   #preparing = 0;
@@ -167,18 +168,22 @@ export class EnvironmentManagement {
     // response can authorize an operation after another turn reports an incident.
     const previous = this.#turn;
     let release!: () => void;
-    this.#turn = new Promise<void>((resolve) => {
+    const finished = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await previous;
+    // An abandoned queue slot must not release its predecessor's lock.
+    this.#turn = previous.then(() => finished);
     try {
+      await this.#waitForInput(proposal, signal, () => previous);
       this.#current(proposal, signal);
       if (proposal.requiresConfirmation) {
         if (!confirmation)
           throw unavailable(
             "A separate trusted client-input confirmation is required; tool parameters cannot supply it",
           );
-        const response = await confirmation.confirm(structuredClone(proposal), signal);
+        const response = await this.#waitForInput(proposal, signal, (lifetime) =>
+          confirmation.confirm(structuredClone(proposal), lifetime),
+        );
         this.#current(proposal, signal);
         if (
           response.action !== "accept" ||
@@ -219,6 +224,7 @@ export class EnvironmentManagement {
   }
   close(): Promise<void> {
     this.#closed = true;
+    this.#shutdown.abort();
     this.#proposals.clear();
     // A human prompt may still be open. It has no transport lease and cannot
     // pass #current after closure. Drain just the actual transport owners.
@@ -229,6 +235,51 @@ export class EnvironmentManagement {
         throw cause;
       });
     return this.#closing;
+  }
+
+  // Race only the queue and the external prompt. Transport operations must
+  // always settle under their existing ownership, including during shutdown.
+  async #waitForInput<T>(
+    proposal: PreparedEnvironmentManagement,
+    signal: AbortSignal | undefined,
+    start: (lifetime: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    this.#current(proposal, signal);
+    const deadline = new AbortController();
+    const lifetime = AbortSignal.any([
+      this.#shutdown.signal,
+      deadline.signal,
+      ...(signal ? [signal] : []),
+    ]);
+    const timer = setTimeout(
+      () => deadline.abort(),
+      Math.max(0, proposal.expiresAt - this.now()),
+    );
+    let stop!: () => void;
+    const interrupted = new Promise<never>((_, reject) => {
+      stop = () => {
+        if (signal?.aborted) {
+          reject(new AnalysisCancelledError("forge_environment_management", {
+            cause: signal.reason,
+          }));
+        } else {
+          reject(unavailable(this.#closed
+            ? "Management owner is closed"
+            : "Management proposal expired while waiting for confirmation"));
+        }
+      };
+      lifetime.addEventListener("abort", stop, { once: true });
+    });
+    try {
+      const answer = await Promise.race([interrupted, start(lifetime)]);
+      this.#current(proposal, signal);
+      if (deadline.signal.aborted)
+        throw unavailable("Management proposal expired while awaiting its turn");
+      return answer;
+    } finally {
+      clearTimeout(timer);
+      lifetime.removeEventListener("abort", stop);
+    }
   }
 
   async #own<T>(operation: Promise<T>): Promise<T> {
