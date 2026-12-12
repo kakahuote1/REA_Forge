@@ -245,6 +245,8 @@ def update_status(inventory: dict, statuses: dict, root: Path) -> None:
     receipts = {}
     for row in rows:
         adapter = row["adapter_id"]
+        if row.get("delivery_groups") != delivery_groups(adapter):
+            raise ValueError(f"stale delivery group mapping: {adapter}")
         record = statuses.get(adapter, {"status": "not-migrated"})
         if not isinstance(record, dict):
             raise ValueError(f"invalid migration record: {adapter}")
@@ -287,7 +289,20 @@ def verify_index(output: Path) -> dict:
     if (json.dumps(candidate, sort_keys=True) != json.dumps(stored, sort_keys=True) or
             source.read_bytes() != status or output.read_bytes() != before):
         raise ValueError("stale or inconsistent verification index; not changed")
-    return {key: stored["summary"][key] for key in ("release_records", "acceptance_receipts", "forge_statuses")}
+    result = {key: stored["summary"][key] for key in ("release_records", "acceptance_receipts", "forge_statuses")}
+    # These counts describe coverage of the old releases, never readiness of
+    # the delivery groups. Shared entries contribute to every relevant group.
+    rows = stored["tools"]
+    result["shared_rows"] = sum(len(row["delivery_groups"]) > 1 for row in rows)
+    coverage = {}
+    for group in (f"G{number:02}" for number in range(1, 19)):
+        members = [row for row in rows if group in row["delivery_groups"]]
+        receipts = {row["forge_verification"]["receipt"] for row in members
+                    if row["forge_status"] != "not-migrated"}
+        coverage[group] = {"rows": len(members), "receipts": len(receipts),
+                           "statuses": dict(Counter(row["forge_status"] for row in members))}
+    result["delivery_coverage"] = coverage
+    return result
 
 
 def publish(output: Path, inventory: dict) -> None:

@@ -46,6 +46,12 @@ Use `python -B -I scripts/forge/inventory-legacy.py --verify-index` to check the
 stored status overlay and primary receipt pins without publishing anything or
 opening an old installation. This is an internal consistency check, not a
 fresh engine run, a source audit or a live client attestation.
+The read-only report includes `delivery_coverage` for G01 through G18. It
+counts rows by status and distinct primary receipts within each group.
+`shared_rows` counts records mapped to multiple groups: do not sum group
+counts to obtain release totals. A zero-row group has no legacy release rows,
+not necessarily no work or evidence. A mapping mismatch requires review;
+no group passes from these counts alone.
 
 ## Preserve human editor data separately
 
