@@ -1,0 +1,4 @@
+# The package includes these directories explicitly. Exclude local Python caches at this level.
+__pycache__/
+*.pyc
+*.pyo
