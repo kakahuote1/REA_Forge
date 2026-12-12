@@ -65,6 +65,8 @@ workspace, a client registration or permission to retire the original.
 The command refuses redirected paths, hard-linked files, overlapping roots,
 oversized trees, broken history/draft references and changed sources. It reads
 each retained object back and repeats inventory before publishing the manifest.
+History and draft links are checked against the selected source bytes before
+writing objects, so invalid metadata alone does not grow the archive.
 Publication, comparison, restore checks and version lookup share the same
 history validation: location, version ID, sizes, digests, duplicate JSON keys
 and both content representations must agree. Records missing these fields
@@ -101,8 +103,23 @@ for version IDs, byte lengths and SHA-256 object identities of one exact
 document. This is read-only and does not print document contents. A repeated
 content digest can legitimately appear in more than one saved version.
 
-Only if a separate review copy is needed, append `--export-version <exact-id>`
-to that document lookup. It writes the original bytes, without conversion,
+If the original library is unavailable, append `--list-documents` to
+`--history <snapshot-sha256>` to find relative filenames locally. Keep this
+output private. This lists visible .js, .ts, .md and .txt documents in the six
+editor libraries. Use `--offset` (initially 0) and `--limit` (1–100, default
+50) and continue with `next_offset` until null. A version count can be zero;
+`current` means a file entry exists in this snapshot, not that the live file
+is present or that the current bytes have been checked.
+
+Only if a separate review copy is needed, use `--history <snapshot-sha256>
+--document <exact-relative-path>` with **one** of these options:
+
+- `--export-current` for the current copy in that snapshot of a listed
+  document. It never substitutes a historical version or reads the live file.
+- `--export-version <exact-id>` for one specific historical version, even
+  if no current copy remains.
+
+Both check the requested bytes and write them without conversion,
 under `.forge-local/workbench-preserved/review/<sha256>.txt`. The name never
 comes from a document path. An identical copy is reused, a different file
 at the same destination stops the operation, and nothing is opened, applied

@@ -7,15 +7,16 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path, PureWindowsPath
 import re
 import stat
 import tempfile
 import time
+from collections import Counter
+from pathlib import Path, PureWindowsPath
 
 LOCAL = Path(__file__).resolve().parents[2] / ".forge-local"
-SCOPES = {"projects", "templates", "generated", "common", "community", "apps",
-          "trash", ".history", ".cas", ".journal", ".recipes", ".recore"}
+LIBRARIES = {"projects", "templates", "generated", "common", "community", "apps"}
+SCOPES = LIBRARIES | {"trash", ".history", ".cas", ".journal", ".recipes", ".recore"}
 MAX_BYTES = 32 * 1024 * 1024
 MAX_FILE = 4 * 1024 * 1024
 MAX_ENTRIES = 4096
@@ -113,20 +114,20 @@ def catalog(root, *, include_records=False):
             "omitted": sorted(omitted), "logical_bytes": total}
 
 
-def validate_links(records, objects):
+def validate_links(records, read):
     drafts = 0
     for name, info in records.items():
         if name.startswith(".cas/sha256/") and name != ".cas/sha256/" + info["sha256"]:
             raise ValueError("misnamed content object")
         if not name.startswith(".journal/") or not name.endswith(".json"):
             continue
-        meta = editor_metadata(objects, info)
+        meta = editor_metadata(read, name, info)
         sidecar = records.get(name[:-5] + ".content")
         if not sidecar or meta.get("journal_sha256") != sidecar["sha256"]:
             raise ValueError("draft content unavailable")
-        read_object(objects, sidecar)
+        read(name[:-5] + ".content", sidecar)
         drafts += 1
-    return len(verified_versions(records, objects)), drafts
+    return len(verified_versions(records, read)), drafts
 
 
 def retain(directory_path, name, data):
@@ -153,20 +154,25 @@ def preserve(source, output, *, include_records=False):
     content = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
     if len(content) > MAX_FILE:
         raise ValueError("oversized snapshot manifest")
+
+    def source_object(name, info):
+        body = stable_bytes(source / name, info["bytes"])
+        if len(body) != info["bytes"] or sha(body) != info["sha256"]:
+            raise ValueError("source changed during preservation")
+        return body
+
+    records = snapshot["files"]
+    history, drafts = validate_links(records, source_object)
     directory(output, create=True)
     objects, manifests = output / "objects", output / "manifests"
     for store in (objects, manifests):
         directory(store, create=True)
-    records = snapshot["files"]
     created = new_bytes = 0
     for name, info in records.items():
-        data = stable_bytes(source / name, MAX_FILE)
-        if sha(data) != info["sha256"] or len(data) != info["bytes"]:
-            raise ValueError("source changed during preservation")
+        data = source_object(name, info)
         if retain(objects, info["sha256"], data):
             created += 1
             new_bytes += len(data)
-    history, drafts = validate_links(records, objects)
     if catalog(source, include_records=include_records) != snapshot:
         raise ValueError("source tree changed; no manifest published")
     identity = sha(content)
@@ -242,22 +248,26 @@ def read_object(objects, info):
     return body
 
 
-def editor_metadata(objects, info):
+def archived_reader(objects):
+    return lambda _name, info: read_object(objects, info)
+
+
+def editor_metadata(read, name, info):
     if info["bytes"] > 256 * 1024:
         raise ValueError("oversized editor record")
-    meta = json.loads(read_object(objects, info), object_pairs_hook=unique_keys)
+    meta = json.loads(read(name, info), object_pairs_hook=unique_keys)
     if not isinstance(meta, dict):
         raise ValueError("invalid editor metadata")
     return meta
 
 
-def verified_versions(files, objects):
+def verified_versions(files, read):
     """One rule for publication, lookup, comparisons and restore checks."""
     rows, unique = [], set()
     for name, info in files.items():
         if not name.startswith(".history/") or not name.endswith(".json"):
             continue
-        meta = editor_metadata(objects, info)
+        meta = editor_metadata(read, name, info)
         path, version = meta.get("relative_path"), meta.get("history_id")
         digest, size = meta.get("sha256"), meta.get("size")
         if (not isinstance(path, str) or not isinstance(version, str) or not version
@@ -273,14 +283,35 @@ def verified_versions(files, objects):
                 or (cas is not None and (cas != digest or files.get(".cas/sha256/" + digest) != entry))):
             raise ValueError("history content or size mismatch")
         if digest not in unique:
-            read_object(objects, entry)
+            read(".cas/sha256/" + digest if cas is not None else name[:-5] + ".content", entry)
             unique.add(digest)
         rows.append({"file": path, "version": version, **entry, "cas": cas is not None})
     return sorted(rows, key=lambda row: (row["file"], row["version"]))
 
 
+def is_document(name):
+    parts = name.split("/")
+    return (parts[0] in LIBRARIES and not any(p.startswith(".") for p in parts)
+            and PureWindowsPath(name).suffix.lower() in {".js", ".ts", ".md", ".txt"})
+
+
+def list_documents(store, identity, *, offset=0, limit=50):
+    """Only on request: disclose relative names, not the documents themselves."""
+    if offset < 0 or not 1 <= limit <= 100:
+        raise ValueError("expected a nonnegative offset and 1–100 documents")
+    files = verified_plan(store, identity)["files"]
+    rows = verified_versions(files, archived_reader(store / "objects"))
+    versions = Counter(row["file"] for row in rows)
+    names = sorted(name for name in files.keys() | versions.keys() if is_document(name))
+    page = [{"file": name, "current": name in files, "versions": versions[name]}
+            for name in names[offset:offset + limit]]
+    return {"snapshot": identity, "total": len(names), "documents": page,
+            "next_offset": offset + limit if offset + limit < len(names) else None,
+            "retirement_authorized": False}
+
+
 def inspect_history(store, identity, file=None):
-    rows = verified_versions(verified_plan(store, identity)["files"], store / "objects")
+    rows = verified_versions(verified_plan(store, identity)["files"], archived_reader(store / "objects"))
     if file is not None:
         entries = [{k: row[k] for k in ("version", "bytes", "sha256")} for row in rows if row["file"] == file]
         if not entries:
@@ -301,6 +332,19 @@ def export_version(store, identity, file, version):
     entry = next((item for item in items if item["version"] == version), None)
     if entry is None:
         raise ValueError("unknown document version")
+    return review_copy(store, identity, entry)
+
+
+def export_current(store, identity, file):
+    if not store.is_relative_to(LOCAL) or not file or not is_document(file):
+        raise ValueError("requires private storage and an exact library document")
+    entry = verified_plan(store, identity)["files"].get(file)
+    if entry is None:
+        raise ValueError("no archived current copy for this exact relative path")
+    return review_copy(store, identity, entry)
+
+
+def review_copy(store, identity, entry):
     body = read_object(store / "objects", entry)
     review = store / "review"
     directory(review, create=True)
@@ -323,7 +367,7 @@ def compare(source, store, identity, *, include_records=False):
         if key not in checked_objects:
             read_object(objects, info)
             checked_objects.add(key)
-    history, drafts = validate_links(saved["files"], objects)
+    history, drafts = validate_links(saved["files"], archived_reader(objects))
     if catalog(source, include_records=include_records) != live:
         raise ValueError("source changed during comparison")
     before, after = saved["files"], live["files"]
@@ -360,7 +404,7 @@ def restore_fresh(store, identity, target):
 def verify_restored(store, identity, target, plan):
     if catalog(target, include_records=True) != {**plan, "omitted": []}:
         raise ValueError("reconstructed library does not match")
-    history, drafts = validate_links(plan["files"], store / "objects")
+    history, drafts = validate_links(plan["files"], archived_reader(store / "objects"))
     return {"snapshot": identity, "file_count": len(plan["files"]), "logical_bytes": plan["logical_bytes"],
             "directories": len(plan["directories"]), "omitted_count": len(plan["omitted"]),
             "unique_objects": len({info["sha256"] for info in plan["files"].values()}),
@@ -388,7 +432,14 @@ if __name__ == "__main__":
     mode.add_argument("--history", metavar="SNAPSHOT_SHA256",
                       help="validate archived versions and report counts without reading original files")
     parser.add_argument("--document", help="with --history, list version IDs and digests for one exact relative path")
-    parser.add_argument("--export-version", metavar="ID",
+    parser.add_argument("--list-documents", action="store_true",
+                        help="with --history, show private relative library filenames and version counts")
+    parser.add_argument("--offset", type=int, help="first document index (default: 0)")
+    parser.add_argument("--limit", type=int, help="documents per page, 1–100 (default: 50)")
+    export = parser.add_mutually_exclusive_group()
+    export.add_argument("--export-current", action="store_true",
+                        help="review the archived current document, not a history entry")
+    export.add_argument("--export-version", metavar="ID",
                         help="with --history and --document, save a private, non-overwriting .txt review copy")
     parser.add_argument("--compare", metavar="SNAPSHOT_SHA256",
                         help="read only: check selected documents against a trusted snapshot")
@@ -399,8 +450,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.document is not None and args.history is None:
         parser.error("--document requires --history")
-    if args.export_version is not None and not args.document:
-        parser.error("--export-version requires --history and --document")
+    if args.list_documents and (args.history is None or args.document is not None):
+        parser.error("--list-documents requires --history without --document")
+    if (args.offset is not None or args.limit is not None) and not args.list_documents:
+        parser.error("--offset and --limit require --list-documents")
+    if (args.export_version is not None or args.export_current) and not args.document:
+        parser.error("review copies require --history and --document")
     if args.include_records and not args.scripts:
         parser.error("--include-records requires --scripts")
     if args.compare is not None and not args.scripts:
@@ -409,7 +464,12 @@ if __name__ == "__main__":
         parser.error("specify the workbench/scripts directory")
     try:
         store = LOCAL / "workbench-preserved"
-        if args.export_version is not None:
+        if args.list_documents:
+            result = list_documents(store, args.history, offset=args.offset or 0,
+                                    limit=50 if args.limit is None else args.limit)
+        elif args.export_current:
+            result = export_current(store, args.history, args.document)
+        elif args.export_version is not None:
             result = export_version(store, args.history, args.document, args.export_version)
         elif args.history is not None:
             result = inspect_history(store, args.history, args.document)

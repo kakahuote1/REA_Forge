@@ -223,6 +223,7 @@ class PreservationTests(unittest.TestCase):
         good = self.run_copy()["snapshot"]
         manifest = self.out / "manifests" / (good + ".json")
         previous = manifest.read_bytes()
+        objects = set((self.out / "objects").iterdir())
         record = self.doc_history / "one.json"
         original = json.dumps(self.base)
         for bad in [original.replace('"size": 5', '"size": 4'),
@@ -237,6 +238,7 @@ class PreservationTests(unittest.TestCase):
             self.run_copy()
         self.assertEqual(list(manifest.parent.iterdir()), [manifest])
         self.assertEqual(manifest.read_bytes(), previous)
+        self.assertEqual(set((self.out / "objects").iterdir()), objects)
         self.assertEqual(api["inspect_history"](self.out, good)["history"], 1)
 
     def test_earlier_bad_history_is_rejected_by_lookup_compare_and_rehearsal(self):
@@ -325,6 +327,62 @@ class PreservationTests(unittest.TestCase):
                 export(self.out, identity, doc, "v2")
             self.assertEqual((self.out / second["review_copy"]).read_bytes(), b"first")
             self.assertFalse(self.src.exists())
+
+    def test_catalog_current_only_and_history_only_without_old_library(self):
+        self.doc.unlink()
+        (self.src / "apps" / "笔记.txt").write_bytes(b"original")
+        (self.src / "common" / "example.ts").write_bytes(b"first")
+        for name in ("trash/old.md", ".recore/record.txt", "apps/data.dat", "apps/.hidden.md"):
+            (self.src / name).write_bytes(b"not a document")
+        identity = self.run_copy()["snapshot"]
+        self.src.rename(self.root / "offline")
+        listing = api["list_documents"]
+        page = listing(self.out, identity, offset=0, limit=2)
+        self.assertEqual((page["total"], page["next_offset"]), (3, 2))
+        self.assertEqual(page["documents"], [
+            {"file": "apps/笔记.txt", "current": True, "versions": 0},
+            {"file": "common/example.ts", "current": True, "versions": 0}])
+        last = listing(self.out, identity, offset=page["next_offset"])
+        self.assertEqual(last["documents"], [{"file": "projects/草稿.md", "current": False, "versions": 1}])
+        self.assertIsNone(last["next_offset"])
+        for offset, limit in ((-1, 1), (0, 0), (0, 101)):
+            with self.assertRaises(ValueError):
+                listing(self.out, identity, offset=offset, limit=limit)
+        self.assertFalse((self.out / "review").exists())
+        export = api["export_current"]
+        for name in ("projects/草稿.md", "trash/old.md", ".recore/record.txt", "apps/data.dat",
+                     "apps/.hidden.md", "Apps/笔记.txt", "apps/../apps/笔记.txt"):
+            with self.assertRaises(ValueError):
+                export(self.out, identity, name)
+        self.assertFalse((self.out / "review").exists())
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected launch")):
+            result = export(self.out, identity, "apps/笔记.txt")
+            self.assertEqual((self.out / result["review_copy"]).read_bytes(), b"original")
+            self.assertFalse(export(self.out, identity, "apps/笔记.txt")["created"])
+            review = api["export_version"](self.out, identity, "projects/草稿.md", "one")
+            self.assertEqual(export(self.out, identity, "common/example.ts")["review_copy"],
+                             review["review_copy"])
+        self.assertFalse(self.src.exists())
+
+    def test_current_is_not_last_history_entry_and_cannot_fall_back_on_damage(self):
+        self.doc.write_bytes(b"latest")
+        identity = self.run_copy()["snapshot"]
+        self.doc.write_bytes(b"live")
+        path = "projects/草稿.md"
+        self.assertEqual(api["list_documents"](self.out, identity)["documents"],
+                         [{"file": path, "current": True, "versions": 1}])
+        export = api["export_current"]
+        receipt = export(self.out, identity, path)
+        dest = self.out / receipt["review_copy"]
+        self.assertEqual(dest.read_bytes(), b"latest")
+        dest.write_bytes(b"private edits")
+        with self.assertRaises(ValueError):
+            export(self.out, identity, path)
+        (self.out / "objects" / receipt["sha256"]).write_bytes(b"broken")
+        with self.assertRaisesRegex(ValueError, "content mismatch"):
+            export(self.out, identity, path)
+        self.assertEqual(dest.read_bytes(), b"private edits")
+        self.assertEqual(self.doc.read_bytes(), b"live")
 
     def test_reject_unstable_source_before_publishing(self):
         original = api["catalog"]
