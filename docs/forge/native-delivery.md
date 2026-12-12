@@ -52,6 +52,14 @@ recovery independent of the client and retain per-operation approvals.
   excluded because another tool has related functionality.
 - Snapshot deletion and destructive emulator actions need individual approval;
   contract checks must not perform real destructive actions to obtain coverage.
+  `composeManagementSession` binds the confirmation channel outside tool
+  arguments. A trusted MCP peer must support a separate form request; the
+  adapter does not establish that a particular peer is trustworthy.
+  Every cooperating writer must use the same private, persistent directory.
+  If `management.pending.json` exists, reconcile the previous operation with
+  the actual target before any further write. Never clear it based on age.
+  The SDK tests use a synthetic backend; no production management tool is
+  enabled by this component.
 - Superseded tool registries and governance pipelines are not runtime
   dependencies to migrate. Their useful engine capabilities are mapped above.
 

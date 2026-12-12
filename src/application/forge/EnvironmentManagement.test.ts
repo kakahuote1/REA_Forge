@@ -3,8 +3,13 @@ import { EnvironmentManagement, type EnvironmentManagementIntent, type Environme
 
 const intent: EnvironmentManagementIntent = { operation: "delete_snapshot", targetId: "win10", objectName: "one-exact-snapshot", purpose: "explicit_cleanup", necessity: "The selected obsolete snapshot has an individually reviewed backup and disk chain." };
 const observed: ManagementPreflight = { targetId: intent.targetId, objectName: intent.objectName, generation: "a".repeat(64), protected: false, ready: true, facts: {} };
+const receipt = {
+  applied: true, operation: intent.operation, targetId: intent.targetId,
+  objectName: intent.objectName, previousGeneration: observed.generation,
+  generation: "b".repeat(64),
+};
 const fixture = () => {
-  const port: EnvironmentManagementPort = { inspect: vi.fn(async () => structuredClone(observed)), applyOne: vi.fn(async () => ({ applied: true })), close: vi.fn(async () => undefined) };
+  const port: EnvironmentManagementPort = { inspect: vi.fn(async () => structuredClone(observed)), applyOne: vi.fn(async () => structuredClone(receipt)), close: vi.fn(async () => undefined) };
   let now = 100;
   return { port, owner: new EnvironmentManagement(port, () => now), expire: () => { now += 600001; } };
 };
@@ -26,7 +31,7 @@ it.each(["decline", "cancel", "wrong-target"])("refuses %s without invoking the 
 });
 it("uses exact one-shot confirmation and rechecks generation before applyOne", async () => {
   const { port, owner } = fixture(); const proposal = await owner.prepare(intent);
-  expect(await owner.execute(proposal.proposalId, confirmed)).toEqual({ applied: true });
+  expect(await owner.execute(proposal.proposalId, confirmed)).toEqual(receipt);
   expect(port.inspect).toHaveBeenCalledTimes(2); expect(port.applyOne).toHaveBeenCalledTimes(1);
   await expect(owner.execute(proposal.proposalId, confirmed)).rejects.toThrow("consumed"); await owner.close();
 });
@@ -49,7 +54,7 @@ it.each(["routine preparation for another ordinary task", "例行准备测试使
 it("serializes different confirmed proposals and latches any unresolved write failure", async () => {
   const { port, owner } = fixture(); const one = await owner.prepare(intent); const two = await owner.prepare(intent);
   let settle!: () => void; const held = new Promise<void>(resolve => { settle = resolve; });
-  vi.mocked(port.applyOne).mockImplementationOnce(async () => { await held; return { applied: true }; }).mockRejectedValueOnce(new Error("postflight disk-chain check failed"));
+  vi.mocked(port.applyOne).mockImplementationOnce(async () => { await held; return receipt; }).mockRejectedValueOnce(new Error("postflight disk-chain check failed"));
   const first = owner.execute(one.proposalId, confirmed); const second = owner.execute(two.proposalId, confirmed);
   await vi.waitFor(() => expect(port.applyOne).toHaveBeenCalledTimes(1)); settle(); await first;
   await expect(second).rejects.toThrow("postflight disk-chain");
@@ -219,7 +224,7 @@ it("cancels a queued request promptly without opening a gap in the writer queue"
   const gate = new Promise<void>((resolve) => { release = resolve; });
   vi.mocked(port.applyOne).mockImplementationOnce(async () => {
     await gate;
-    return { applied: true };
+    return receipt;
   });
   const one = owner.execute(first.proposalId, confirmed);
   const controller = new AbortController();
@@ -251,4 +256,13 @@ it("keeps cleanup ownership when closing fails and allows only a cleanup retry",
   await owner.close();
   await owner.close();
   expect(port.close).toHaveBeenCalledTimes(2);
+});
+
+it("does not accept an unbound success flag or reuse a proposal after a missing postflight", async () => {
+  const { port, owner } = fixture();
+  const proposal = await owner.prepare(intent);
+  vi.mocked(port.applyOne).mockResolvedValueOnce({ applied: true });
+  await expect(owner.execute(proposal.proposalId, confirmed)).rejects.toThrow("postflight");
+  await expect(owner.prepare(intent)).rejects.toThrow("latched");
+  await owner.close();
 });

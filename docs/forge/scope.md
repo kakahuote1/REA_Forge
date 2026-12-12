@@ -1,4 +1,4 @@
-# REA Forge downstream scope
+# REA Forge: an agent-facing reverse-engineering workbench built on REA
 
 REA Forge is a downstream fork of `morluto/rea`. Its owner requested additional
 Windows workflows and migration of an existing local tool collection on

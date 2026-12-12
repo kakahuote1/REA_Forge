@@ -52,6 +52,7 @@ export interface EnvironmentManagementPort {
     intent: EnvironmentManagementIntent,
     preflight: ManagementPreflight,
     signal?: AbortSignal,
+    recheck?: () => void,
   ): Promise<JsonObject>;
   close(): Promise<void>;
 }
@@ -141,7 +142,7 @@ export class EnvironmentManagement {
       this.#preparing--;
     }
     this.#active(signal);
-    this.#admit(intent, preflight);
+    assertManagementIdentity(intent, preflight);
     const proposal = Object.freeze({
       proposalId: randomUUID(),
       intent,
@@ -195,7 +196,7 @@ export class EnvironmentManagement {
       }
       const current = await this.#observe(proposal.intent, signal);
       this.#current(proposal, signal);
-      this.#admit(proposal.intent, current);
+      assertManagementIdentity(proposal.intent, current);
       if (current.generation !== proposal.preflight.generation)
         throw unavailable(
           "Target or snapshot/disk chain changed after preflight; the old confirmation is invalid",
@@ -204,9 +205,20 @@ export class EnvironmentManagement {
         // The port rechecks under its OS lock, journals pending before mutation,
         // performs exactly one command, and verifies the actual postflight.
         const receipt = await this.#own(
-          this.transport.applyOne(proposal.intent, current, signal),
+          this.transport.applyOne(proposal.intent, current, signal, () =>
+            this.#current(proposal, signal),
+          ),
         );
-        if (receipt.applied !== true)
+        if (
+          receipt.applied !== true ||
+          receipt.operation !== proposal.intent.operation ||
+          receipt.targetId !== proposal.intent.targetId ||
+          receipt.objectName !== proposal.intent.objectName ||
+          receipt.previousGeneration !== proposal.preflight.generation ||
+          typeof receipt.generation !== "string" ||
+          !/^[a-f0-9]{64}$/u.test(receipt.generation) ||
+          receipt.generation === proposal.preflight.generation
+        )
           throw unavailable("Management postflight did not confirm the requested operation");
         return receipt;
       } catch (cause) {
@@ -311,26 +323,27 @@ export class EnvironmentManagement {
         "Management owner is closed or latched after an unresolved incident",
       );
   }
-  #admit(
-    intent: EnvironmentManagementIntent,
-    observed: ManagementPreflight,
-  ): void {
-    if (
-      observed.ready !== true ||
-      typeof observed.protected !== "boolean" ||
-      typeof observed.generation !== "string" ||
-      observed.targetId !== intent.targetId ||
-      observed.objectName !== intent.objectName ||
-      !/^[a-f0-9]{64}$/u.test(observed.generation)
-    )
-      throw unavailable(
-        "Preflight did not establish the exact stable target/object and generation",
-      );
-    if (observed.protected && NEEDS_CONFIRMATION.has(intent.operation))
-      throw unavailable(
-        "The protected baseline or instance is never a destructive candidate",
-      );
-  }
+}
+
+export function assertManagementIdentity(
+  intent: EnvironmentManagementIntent,
+  observed: ManagementPreflight,
+): void {
+  if (
+    observed.ready !== true ||
+    typeof observed.protected !== "boolean" ||
+    typeof observed.generation !== "string" ||
+    observed.targetId !== intent.targetId ||
+    observed.objectName !== intent.objectName ||
+    !/^[a-f0-9]{64}$/u.test(observed.generation)
+  )
+    throw unavailable(
+      "Preflight did not establish the exact stable target/object and generation",
+    );
+  if (observed.protected && NEEDS_CONFIRMATION.has(intent.operation))
+    throw unavailable(
+      "The protected baseline or instance is never a destructive candidate",
+    );
 }
 const unavailable = (message: string) =>
   new AnalysisCapabilityUnavailableError(
