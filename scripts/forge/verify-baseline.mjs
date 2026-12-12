@@ -10,17 +10,18 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { ZipWriter, Uint8ArrayWriter, TextReader } from "@zip.js/zip.js";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { parseEvidence } from "../../dist/domain/evidence.js";
-import { TOOL_CONTRACTS } from "../../dist/contracts/toolContracts.js";
+import { verificationRuntime } from "./verification-runtime.mjs";
 
-const root = fileURLToPath(new URL("../../", import.meta.url));
-const local = join(root, ".forge-local");
-const requireForgeReadiness = process.argv.includes("--forge-readiness");
+const args = process.argv.slice(2);
+const requireForgeReadiness = args.length === 1 && args[0] === "--forge-readiness";
+const { checkout: root, local, runtime, moduleUrl, release } =
+  await verificationRuntime(requireForgeReadiness ? [] : args);
+const { parseEvidence } = await import(moduleUrl("domain/evidence.js"));
+const { TOOL_CONTRACTS } = await import(moduleUrl("contracts/toolContracts.js"));
 const execute = promisify(execFile);
 const evidenceRoot = join(local, "evidence");
 await mkdir(join(local, "tmp"), { recursive: true });
@@ -60,12 +61,13 @@ if (requireForgeReadiness) {
   );
   environment.REA_FORGE_STATIC_CONFIG = selectedConfiguration;
 }
-const entrypoint = join(root, "scripts", "rea.mjs");
+const entrypoint = join(runtime, "scripts", "rea.mjs");
+const cwd = requireForgeReadiness || release ? fixtureRoot : root;
 const client = new Client({ name: "rea-forge-baseline", version: "1" });
 const transport = new StdioClientTransport({
   command: process.execPath,
   args: [entrypoint, "mcp"],
-  cwd: requireForgeReadiness ? fixtureRoot : root,
+  cwd,
   env: environment,
   stderr: "pipe",
 });
@@ -73,6 +75,7 @@ let stderr = "";
 let serverPid;
 const report = {
   status: "running",
+  ...(release ? { release, scope: "packaged_archive_readback" } : {}),
   checks: {},
   target_execution: false,
   gui_started: false,
@@ -84,7 +87,7 @@ try {
     process.execPath,
     [entrypoint, "inspect-artifact", fixture, "--format", "json"],
     {
-      cwd: requireForgeReadiness ? fixtureRoot : root,
+      cwd,
       env: environment,
       windowsHide: true,
       timeout: 30_000,
@@ -139,21 +142,33 @@ try {
       },
     },
   ];
-  for (const operation of refusedHostOperations) {
-    const definition = catalog.find(({ name }) => name === operation.name);
-    assert.ok(definition);
-    const refused = await client.callTool(
-      { name: operation.name, arguments: operation.input },
-      { timeout: 20_000, toolDefinition: definition },
-    );
-    assert.equal(refused.isError, true);
-    const diagnostic = JSON.parse(
-      refused.content.find((item) => item.type === "text")?.text ?? "null",
-    );
-    assert.equal(diagnostic.error?.code, "capability_unavailable");
-    assert.equal(diagnostic.error?.details?.provider_id, "forge-host-static");
+  if (release) {
+    const bytes = await readFile(join(runtime, "dist", "mcp-catalog.json"));
+    const recorded = JSON.parse(bytes.toString("utf8"));
+    const names = (tools) => tools.map(({ name }) => name).sort();
+    assert.deepEqual(names(catalog), names(recorded.tools));
+    assert.deepEqual(names(catalog), names(TOOL_CONTRACTS));
+    assert.equal(new Set(names(catalog)).size, catalog.length);
+    report.catalog_sha256 = createHash("sha256").update(bytes).digest("hex");
+    report.checks.package_catalog_matches_live_session = true;
   }
-  report.checks.host_runtime_refusal_after_lazy_materialization = true;
+  if (!release) {
+    for (const operation of refusedHostOperations) {
+      const definition = catalog.find(({ name }) => name === operation.name);
+      assert.ok(definition);
+      const refused = await client.callTool(
+        { name: operation.name, arguments: operation.input },
+        { timeout: 20_000, toolDefinition: definition },
+      );
+      assert.equal(refused.isError, true);
+      const diagnostic = JSON.parse(
+        refused.content.find((item) => item.type === "text")?.text ?? "null",
+      );
+      assert.equal(diagnostic.error?.code, "capability_unavailable");
+      assert.equal(diagnostic.error?.details?.provider_id, "forge-host-static");
+    }
+    report.checks.host_runtime_refusal_after_lazy_materialization = true;
+  }
   const initialStatus = await call("binary_session", {});
   for (const { name } of refusedHostOperations) {
     const availability = initialStatus.result.tool_availability.groups.find(

@@ -12,28 +12,32 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { parseClientConfiguration } from "../../dist/application/ClientConfigurationDocument.js";
-import {
-  forgeLocalCommand,
-  bindForgeLocalSkill,
-} from "../../dist/application/ForgeLocalLaunch.js";
-import { MANAGED_SKILL_FILES } from "../../dist/application/SetupSkill.js";
-import { PRODUCT_IDENTITY } from "../../dist/identity.js";
+import { verificationRuntime } from "./verification-runtime.mjs";
 
-import { systemWindowsNativeAuthority } from "../../dist/windows/WindowsNativeLoader.js";
+const { checkout, local, runtime: root, moduleUrl, release } =
+  await verificationRuntime(process.argv.slice(2));
+const { parseClientConfiguration } = await import(
+  moduleUrl("application/ClientConfigurationDocument.js")
+);
+const { forgeLocalCommand, bindForgeLocalSkill } = await import(
+  moduleUrl("application/ForgeLocalLaunch.js")
+);
+const { MANAGED_SKILL_FILES } = await import(moduleUrl("application/SetupSkill.js"));
+const { PRODUCT_IDENTITY } = await import(moduleUrl("identity.js"));
+const { systemWindowsNativeAuthority } = await import(
+  moduleUrl("windows/WindowsNativeLoader.js")
+);
 
 // A preview alone does not check the process component needed on Windows.
 if (process.platform === "win32") {
   const component = systemWindowsNativeAuthority();
   if (!component.available) throw new Error(component.reason);
 }
-const root = fileURLToPath(new URL("../../", import.meta.url));
-const tmp = join(root, ".forge-local", "tmp");
+const tmp = join(local, "tmp");
 await mkdir(tmp, { recursive: true });
 assert.equal(await realpath(tmp), tmp);
-const pinned = (await readFile(join(root, ".nvmrc"), "utf8"))
+const pinned = (await readFile(join(checkout, ".nvmrc"), "utf8"))
   .trim()
   .replace(/^v/u, "");
 assert.equal(process.versions.node, pinned);
@@ -71,6 +75,7 @@ const env = {
   ...selectors,
 };
 const result = {
+  ...(release ? { release } : {}),
   real_client_modified: false,
   live_chat_verified: false,
   checks: {},

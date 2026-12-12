@@ -18,6 +18,29 @@ the local build available. It checks the planner with a disposable client
 configuration and an existing backup. This does not register an MCP, certify
 the active client, or change the user's approval policy.
 
+### Check a staged release
+
+Use the checkout's pinned Node and installed dependencies. From the checkout,
+pass the directory ID of an already unpacked local candidate to both verifiers:
+
+```sh
+node scripts/forge/verify-install-local.mjs --release b57b3b3
+node scripts/forge/verify-baseline.mjs --release b57b3b3
+```
+
+Use exactly 7 or 40 lowercase hexadecimal characters. The ID selects
+`.forge-local/releases/<commit-id>/package` and is not proof of provenance.
+Verify the artifact against its build receipt first. A missing release fails
+without falling back to the checkout. Omitting the option tests the checkout.
+
+The install check uses a disposable home to verify the actual launcher,
+installed skill files, backup contents and a second plan with no changes.
+The baseline check runs CLI and stdio from a temporary directory, compares the
+live tool names with the packaged catalog and contracts, then reads a generated
+ZIP and checks cleanup. It does not exercise device actions, replace
+`--forge-readiness`, or verify a running daily client. Compare `catalog_sha256`
+across the two reports; it hashes the file, not the protocol's catalog digest.
+
 The existing agent verifier accepts optional Chinese planning cases via
 `REA_AGENT_EVAL_SCENARIOS`: `forge-zh-pe`, `forge-zh-jar`, `forge-zh-dotnet`,
 `forge-zh-apk`, `forge-zh-pcap`, `forge-zh-device`, `forge-zh-guest` and
