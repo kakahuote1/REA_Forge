@@ -1,5 +1,5 @@
--- mod-version:3
 -- priority:120
+-- mod-version:3
 -- A small native Lite XL header: no external process or backend dependency.
 local core = require "core"
 local common = require "core.common"
@@ -175,6 +175,189 @@ function Header:on_mouse_pressed(button, x, y)
     end
   end
   return false
+end
+
+-- Keep Lite XL's file objects, keyboard navigation and open/save commands.
+-- The selector scopes only the tree iterator; no project or directory changes.
+local Library = View:extend()
+local sections = {
+  {"projects","项目"}, {"common","公共"}, {"apps","应用"},
+  {"templates","模板"}, {"community","社区"}, {"generated","生成"}
+}
+
+local function current_project()
+  return core.project_dir_by_name(core.project_dir)
+end
+
+local function find_folder(project, name)
+  -- Use the same ordering as Lite XL's project index. No disk reads or
+  -- linear scans of a large, unchanged project on idle frames.
+  local files = project and project.files
+  if not files then return end
+  local lo, hi = 1, #files
+  while lo<=hi do
+    local mid = (lo+hi)//2
+    local item = files[mid]
+    if item.filename==name and item.type=="dir" then return item end
+    if system.path_compare(name,"dir",item.filename,item.type) then
+      hi=mid-1
+    else
+      lo=mid+1
+    end
+  end
+end
+
+function Library:new()
+  View.new(self)
+  self.size.y = math.ceil(style.font:get_height()+14*SCALE)
+  self.hits = {}
+end
+
+function Library:reset()
+  local tree = self.tree
+  self.scope = nil
+  tree.hovered_item = nil
+  tree:set_selection(nil)
+  tree.scroll.y, tree.scroll.to.y = 0, 0
+  core.redraw = true
+end
+
+function Library:pick(section)
+  local project = current_project()
+  if not project or project ~= self.project or (self.open_for and self.open_for ~= project) then return end
+  local tree = self.tree
+  if section and not find_folder(project, section[1]) then return end
+  self:reset()
+  tree.visible = true
+  core.set_active_view(tree)
+  if not section then return end
+  -- Reveal the root first, even if the project was previously collapsed.
+  for item in tree:each_item() do
+    if item.dir_name==project.name and item.depth==0 then
+      if not item.expanded then
+        tree:set_selection(item)
+        tree:toggle_expand(true)
+      end
+      break
+    end
+  end
+  for item in tree:each_item() do
+    if item.dir_name==project.name and item.filename==section[1] and item.type=="dir" then
+      tree:set_selection(item)
+      if not item.expanded then tree:toggle_expand(true) end
+      self.scope = section
+      return
+    end
+  end
+end
+
+function Library:attach(tree)
+  self.tree = tree
+  local menu, each_item = tree.contextmenu, tree.each_item
+  local choices = {}
+  for _, section in ipairs(sections) do
+    local key = "forge-library:" .. section[1]
+    local function valid()
+      return self.project and self.project == current_project()
+        and find_folder(self.project, section[1]) ~= nil
+    end
+    command.add(valid, {[key]=function() self:pick(section) end})
+    table.insert(choices, {text=section[2], command=key})
+  end
+  command.add(nil, {["forge-library:all"]=function() self:pick(nil) end})
+  menu:register(function() return core.active_view==self and self.open_for~=nil end, choices)
+  tree.node:split("up", self, {y=true})
+
+  function tree.each_item(view)
+    local scope = self.scope
+    if not scope or current_project() ~= self.project then return each_item(view) end
+    local name = scope[1]
+    return coroutine.wrap(function()
+      local count, first = 0, nil
+      for item, x,y,w,h in each_item(view) do
+        first = first or y
+        if item.dir_name==self.project.name and item.depth==1 then
+          if count>0 then break end
+        end
+        if item.dir_name==self.project.name and item.depth>0 and
+           (item.filename==name or (count>0 and item.depth>1)) then
+          coroutine.yield(item,x,first+count*h,w,h)
+          count = count+1
+        end
+      end
+      view.count_lines = count
+    end)
+  end
+end
+
+function Library:update()
+  View.update(self)
+  local menu, project = self.tree.contextmenu, current_project()
+  if self.open_for and (project~=self.open_for or not self.tree.visible) then
+    if menu.show_context_menu then menu:hide() end
+  end
+  if not menu.show_context_menu then self.open_for = nil end
+  if self.project~=project or (self.scope and not find_folder(project,self.scope[1])) then
+    if self.project then self:reset() end
+    self.project = project
+  end
+  self.size.y = self.tree.visible and math.ceil(style.font:get_height()+14*SCALE) or 0
+end
+
+function Library:draw()
+  self.hits = {}
+  if self.size.y<=0 or self.size.x<=0 then return end
+  self:draw_background(style.background2)
+  local enabled = false
+  for _, section in ipairs(sections) do
+    if find_folder(self.project, section[1]) then enabled=true; break end
+  end
+  local pad, h = math.ceil(6*SCALE), self.size.y
+  local x,y = self.position.x,self.position.y
+  local label = self.scope and self.scope[2] or "脚本库"
+  local labels = {"文件树",enabled and label.." v" or "暂无脚本库"}
+  local left = math.min(math.ceil(style.font:get_width(labels[1]))+pad*2,math.floor(self.size.x*0.44))
+  for index, text in ipairs(labels) do
+    local w = index==1 and left or self.size.x-left
+    local active = (index==1) == (not self.scope)
+    if w>pad*2 then
+      if active then
+        renderer.draw_rect(x,y,w,h,style.background3)
+        renderer.draw_rect(x,y+h-2,w,2,style.caret)
+      end
+      local clickable = index==1 or enabled
+      common.draw_text(style.font, clickable and style.text or style.dim,
+        ui.fit(style.font,text,w-pad*2),"left",x+pad,y,w-pad*2,h)
+      if clickable then self.hits[index] = {left=x,right=x+w,project=self.project} end
+    end
+    x=x+w
+  end
+end
+
+function Library:on_mouse_pressed(button,x,y)
+  if button~="left" or not self.tree.visible or y<self.position.y
+    or y>=self.position.y+self.size.y then return false end
+  for index, hit in pairs(self.hits) do
+    if x>=hit.left and x<hit.right and hit.right<=self.position.x+self.size.x then
+      if not hit.project or hit.project~=current_project() then return true end
+      if index==1 then
+        self:pick(nil)
+      elseif core.active_view==self then
+        self.open_for=hit.project
+        if not self.tree.contextmenu:show(hit.left, self.position.y+self.size.y) then
+          self.open_for=nil
+        end
+      end
+      return true
+    end
+  end
+  return false
+end
+
+local tree = package.loaded["plugins.treeview"]
+if type(tree)=="table" and tree.node and tree.node.type=="leaf" and tree.contextmenu then
+  local selector = Library()
+  selector:attach(tree)
 end
 
 core.root_view:get_primary_node():split("up", Header(), {y=true}, false)
