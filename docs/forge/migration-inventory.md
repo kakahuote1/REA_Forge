@@ -64,6 +64,12 @@ object for inspection; only a verified manifest represents a complete snapshot.
 Each file is limited to 4 MiB, each tree to 32 MiB and 4096 entries. Unselected
 top-level items (including run records, imports and TypeScript configuration)
 and nested dependency or Git directories remain with their original owner.
+For a private evidence snapshot, append `--include-records` to the
+`--scripts` command. This also retains the original bytes of `tsconfig.json`
+and direct `.runs/*.json` files if present. Unexpected run subdirectories or
+non-JSON files stop this mode. No referenced path is followed and no config
+is activated. Keep the resulting snapshot local; it can include user data.
+Imports and installed packages remain outside both modes.
 An archive does not clear those dependencies. Use
 `python -B -I scripts/forge/preserve-workbench.py --rehearse <snapshot-sha256>`
 to independently check a known snapshot ID. This reconstructs the selected

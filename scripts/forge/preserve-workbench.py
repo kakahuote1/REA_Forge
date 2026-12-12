@@ -64,7 +64,15 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def catalog(root):
+def record_entry(name, folder):
+    # Opt-in inert data only. Never follow a run's paths or read imports.
+    if folder:
+        return name == ".runs"
+    return name == "tsconfig.json" or (
+        name.startswith(".runs/") and name.count("/") == 1 and name.endswith(".json"))
+
+
+def catalog(root, *, include_records=False):
     records, omitted, folders = {}, [], []
     count = total = 0
     deadline = time.monotonic() + 8
@@ -81,10 +89,17 @@ def catalog(root):
                     raise ValueError("editor scan budget exceeded")
                 path = Path(entry.path)
                 name = path.relative_to(root).as_posix()
-                if (depth == 0 and entry.name not in SCOPES) or entry.name in {".git", "node_modules"}:
+                if (depth == 0 and entry.name not in SCOPES
+                        and not (include_records and entry.name in {".runs", "tsconfig.json"})):
                     omitted.append(name)
                     continue
-                if entry.is_dir(follow_symlinks=False):
+                folder = entry.is_dir(follow_symlinks=False)
+                if name.split("/", 1)[0] in {".runs", "tsconfig.json"} and not record_entry(name, folder):
+                    raise ValueError("unexpected editor record layout")
+                if entry.name in {".git", "node_modules"}:
+                    omitted.append(name)
+                    continue
+                if folder:
                     folders.append(name)
                     visit(path, depth + 1)
                 else:
@@ -142,10 +157,10 @@ def retain(directory_path, name, data):
     return created
 
 
-def preserve(source, output):
+def preserve(source, output, *, include_records=False):
     if source.is_relative_to(output) or output.is_relative_to(source) or not output.is_relative_to(LOCAL):
         raise ValueError("requires separate private preservation storage")
-    snapshot = catalog(source)
+    snapshot = catalog(source, include_records=include_records)
     directory(output, create=True)
     objects, manifests = output / "objects", output / "manifests"
     for store in (objects, manifests):
@@ -160,7 +175,7 @@ def preserve(source, output):
             created += 1
             new_bytes += len(data)
     history, drafts = validate_links(records, objects)
-    if catalog(source) != snapshot:
+    if catalog(source, include_records=include_records) != snapshot:
         raise ValueError("source tree changed; no manifest published")
     content = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
     identity = sha(content)
@@ -202,7 +217,8 @@ def verified_plan(store, identity):
             if not isinstance(name, str):
                 raise ValueError("invalid snapshot path")
             parts = name.split("/")
-            if (parts[0] not in SCOPES or len(parts) > 17 or name.casefold() in seen
+            if ((parts[0] not in SCOPES and not record_entry(name, folder))
+                    or len(parts) > 17 or name.casefold() in seen
                     or (len(parts) > 1 and "/".join(parts[:-1]) not in parents)
                     or any(not p or p.endswith((" ", ".")) or p.casefold() in (".git", "node_modules")
                            or PureWindowsPath(p).is_reserved() or re.search(r'[\\:*?"<>|\x00-\x1f]', p)
@@ -242,7 +258,7 @@ def rehearse(store, identity, scratch):
                 raise ValueError("object content mismatch")
             with (target / name).open("xb") as stream:
                 stream.write(body)
-        if catalog(target) != {**plan, "omitted": []}:
+        if catalog(target, include_records=True) != {**plan, "omitted": []}:
             raise ValueError("reconstructed library does not match")
         history, drafts = validate_links(plan["files"], objects)
     if target.exists():
@@ -258,9 +274,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--scripts", type=Path)
+    parser.add_argument("--include-records", action="store_true",
+                        help="also retain top-level .runs/*.json and tsconfig.json as inert private files")
     mode.add_argument("--rehearse", metavar="SNAPSHOT_SHA256",
                       help="temporarily reconstruct and verify one archive, without reading the source")
     args = parser.parse_args()
+    if args.include_records and not args.scripts:
+        parser.error("--include-records requires --scripts")
     if args.scripts and (args.scripts.name != "scripts" or args.scripts.parent.name != "workbench"):
         parser.error("specify the workbench/scripts directory")
     try:
@@ -269,7 +289,7 @@ if __name__ == "__main__":
             directory(LOCAL / "tmp", create=True)
             result = rehearse(store, args.rehearse, LOCAL / "tmp")
         else:
-            result = preserve(args.scripts, store)
+            result = preserve(args.scripts, store, include_records=args.include_records)
     except (ValueError, OSError, RecursionError) as error:
         parser.error("snapshot not confirmed: " + (str(error) if type(error) is ValueError else type(error).__name__))
     print(json.dumps(result))

@@ -80,6 +80,36 @@ class PreservationTests(unittest.TestCase):
         self.assertEqual(result["file_count"], 3)
         self.assertFalse(result["retirement_authorized"])
 
+    def test_record_opt_in_keeps_old_snapshot_and_skips_imports_and_dependencies(self):
+        for name in (".imports", ".runs", "node_modules"):
+            (self.src / name).mkdir()
+            (self.src / name / "sample.json").write_bytes(b"{}")
+        (self.src / "tsconfig.json").write_bytes(b'{"include":[]}')
+        first = self.run_copy()
+        extra = preserve(self.src, self.out, include_records=True)
+        self.assertEqual(extra["file_count"], first["file_count"] + 2)
+        self.assertEqual(extra["new_objects"], 2)
+        manifest = api["verified_plan"](self.out, extra["snapshot"])
+        self.assertEqual(manifest["omitted"], [".imports", "node_modules"])
+        self.assertIn(".runs/sample.json", manifest["files"])
+        self.assertIn("tsconfig.json", manifest["files"])
+        self.src.rename(self.root / "offline")
+        for expected in (first, extra):
+            proof = api["rehearse"](self.out, expected["snapshot"], self.root)
+            self.assertEqual(proof["file_count"], expected["file_count"])
+
+    def test_record_opt_in_refuses_unexpected_layout(self):
+        runs = self.src / ".runs"
+        runs.mkdir()
+        (runs / "script.js").write_bytes(b"not an editor record")
+        with self.assertRaises(ValueError):
+            preserve(self.src, self.out, include_records=True)
+        (runs / "script.js").rename(self.root / "outside")
+        (runs / "nested.json").mkdir()
+        with self.assertRaises(ValueError):
+            preserve(self.src, self.out, include_records=True)
+        self.assertFalse(self.out.exists())
+
     def test_reject_hardlink_overlap_and_budget(self):
         with self.assertRaises(ValueError):
             preserve(self.src, self.src / "backup")
@@ -142,8 +172,8 @@ class PreservationTests(unittest.TestCase):
 
     def test_reject_unstable_source_before_publishing(self):
         original = api["catalog"]
-        def mutate(root):
-            result = original(root)
+        def mutate(root, **options):
+            result = original(root, **options)
             if not self.out.exists():
                 self.doc.write_bytes(b"changed")
             return result
