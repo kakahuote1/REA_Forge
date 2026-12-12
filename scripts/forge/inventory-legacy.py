@@ -12,7 +12,9 @@ from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,21 +93,11 @@ def delivery_groups(adapter_id: str) -> list[str]:
     return selected
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--legacy-root", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=ROOT / ".forge-local/migration-inventory.json")
-    args = parser.parse_args()
-    legacy = args.legacy_root.resolve(strict=True)
-    output = args.output.resolve()
-    if not output.is_relative_to((ROOT / ".forge-local").resolve()):
-        parser.error("machine-local inventory must remain inside .forge-local")
+def scan_legacy(legacy: Path) -> dict:
     releases = legacy / "registry/releases"
     if not releases.is_dir():
-        parser.error("legacy root has no release index")
+        raise ValueError("legacy root has no release index")
     rows = []
-    status_file = output.parent / "migration-status.json"
-    current_status = json.loads(status_file.read_text(encoding="utf-8")) if status_file.is_file() else {}
     for manifest in sorted(releases.glob("*.json")):
         if manifest.is_symlink():
             raise ValueError("release index contains a symlink")
@@ -139,11 +131,6 @@ def main() -> None:
             artifacts.append({"path": str(selected), "present": present,
                               "sha256": observed, "expected_sha256": expected,
                               "matches_recorded_hash": observed == expected if present and expected else None})
-        status = current_status.get(adapter)
-        if status is not None:
-            receipt = (output.parent / status["receipt"]).resolve(strict=True)
-            if not receipt.is_relative_to(output.parent) or json.loads(receipt.read_text(encoding="utf-8"))["status"] != "passed":
-                raise ValueError("migration status does not reference a passed local acceptance")
         lock = declaration.get("dependency_lock")
         lock_observation = None
         if isinstance(lock, dict) and isinstance(lock.get("path"), str):
@@ -169,9 +156,8 @@ def main() -> None:
                      "known_blockers": declaration.get("known_blockers", []),
                      "manifest_path": str(manifest), "manifest_sha256": sha256(manifest),
                      "artifacts": artifacts, "artifact_schema_gaps": artifact_schema_gaps,
-                     "forge_status": "verified-migrated-scope" if status else "not-migrated",
-                     "forge_verification": status, "old_directory_deletion_allowed": False})
-    inventory = {
+                     "old_directory_deletion_allowed": False})
+    return {
         "schema_version": 2, "generated_at": datetime.now(timezone.utc).isoformat(),
         "legacy_root": str(legacy), "scope": SCOPE,
         "unindexed_requirements": MISSING_FROM_RELEASE_INDEX,
@@ -192,8 +178,147 @@ def main() -> None:
         "limitations": ["Historical approval is not a current Forge verification.",
                         "Unindexed requirements need explicit investigation; absence is not exclusion.",
                         "No deletion is authorized by this inventory alone."]}
+
+
+def unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def read_object(path: Path) -> dict:
+    value = json.loads(path.read_bytes(), object_pairs_hook=unique_keys)
+    if not isinstance(value, dict):
+        raise ValueError(f"expected a JSON object: {path.name}")
+    return value
+
+
+def verify_receipt(root: Path, record: dict, cache: dict) -> str:
+    name = record.get("receipt")
+    if (not isinstance(name, str) or not name.startswith("evidence/") or not name.endswith(".json")
+            or name != "evidence/" + Path(name).name or ":" in name):
+        raise ValueError("expected a local evidence JSON receipt")
+    path = (root / name).resolve()
+    if path != root / name or not path.is_file():
+        raise ValueError("missing or non-local receipt")
+    if path not in cache:
+        data = path.read_bytes()
+        proof = json.loads(data, object_pairs_hook=unique_keys)
+        checks = proof.get("checks") if isinstance(proof, dict) else None
+        if not isinstance(checks, dict) or not checks or proof.get("status") != "passed":
+            raise ValueError(f"acceptance did not pass: {path.name}")
+        cache[path] = (hashlib.sha256(data).hexdigest(), checks)
+    digest, checks = cache[path]
+    required = record.get("required_checks")
+    if (not isinstance(required, list) or not required
+            or any(not isinstance(key, str) or key not in checks for key in required)):
+        raise ValueError(f"missing required checks for {path.name}")
+    if record.get("receipt_sha256", digest) != digest:
+        raise ValueError(f"receipt digest changed: {path.name}")
+    structured = {key for key, value in checks.items() if value is not True}
+    if structured:
+        # Some historical checks saved a concrete measurement instead of true.
+        # Require explicit review of both the exact file and every such field.
+        reviewed = record.get("reviewed_measurements")
+        if (record.get("receipt_sha256") != digest or not isinstance(reviewed, list)
+                or set(reviewed) != structured):
+            raise ValueError(f"unreviewed non-boolean checks: {path.name}")
+        for key in structured:
+            value = checks[key]
+            if (not isinstance(value, (dict, list)) or not value
+                    or isinstance(value, dict) and value.get("passed", True) is not True):
+                raise ValueError(f"failed or empty measurement: {key}")
+    return digest
+
+
+def update_status(inventory: dict, statuses: dict, root: Path) -> None:
+    rows = inventory["tools"]
+    ids = {row["adapter_id"] for row in rows}
+    if (inventory.get("schema_version") != 2 or not rows or len(ids) != len(rows)
+            or len(rows) != inventory["summary"]["release_records"]):
+        raise ValueError("unsupported, empty, duplicate or incomplete inventory")
+    if unknown := statuses.keys() - ids:
+        raise ValueError(f"status records do not match the index: {sorted(unknown)}")
+    receipts = {}
+    for row in rows:
+        adapter = row["adapter_id"]
+        record = statuses.get(adapter, {"status": "not-migrated"})
+        if not isinstance(record, dict):
+            raise ValueError(f"invalid migration record: {adapter}")
+        state = record.get("status", "verified")
+        if state == "not-migrated":
+            if "receipt" in record:
+                raise ValueError(f"unexpected acceptance for {adapter}")
+        elif state in {"verified", "verified-local-test", "verified-host-subset",
+                       "verified-native-reader", "partial", "implemented-not-inference-verified"}:
+            digest = verify_receipt(root, record, receipts)
+            previous = row.get("forge_verification") or {}
+            if (previous.get("receipt") == record["receipt"]
+                    and previous.get("receipt_sha256", digest) != digest):
+                raise ValueError(f"previously indexed receipt changed: {adapter}")
+            record = {**record, "receipt_sha256": digest}
+        else:
+            raise ValueError(f"unknown migration status: {adapter}")
+        row["forge_status"] = "verified-migrated-scope" if state == "verified" else state
+        row["forge_verification"] = record if adapter in statuses else None
+        row["old_directory_deletion_allowed"] = False
+    inventory["summary"]["forge_statuses"] = dict(Counter(row["forge_status"] for row in rows))
+    inventory["summary"]["acceptance_receipts"] = len(receipts)
+    inventory["status_refreshed_at"] = datetime.now(timezone.utc).isoformat()
+
+
+def publish(output: Path, inventory: dict) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temp = tempfile.NamedTemporaryFile(dir=output.parent, prefix=".inventory-", delete=False,
+                                       mode="w", encoding="utf-8", newline="\n")
+    staging = Path(temp.name)
+    try:
+        with temp as stream:
+            json.dump(inventory, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staging, output)
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+def generate(output: Path, legacy_root: Path | None) -> dict:
+    source = output.parent / "migration-status.json"
+    if output == source or source.resolve() != source:
+        raise ValueError("invalid status path")
+    statuses = read_object(source) if source.exists() else {}
+    if legacy_root is None:
+        if not statuses:
+            raise ValueError("refresh requires a nonempty migration-status.json")
+        inventory = read_object(output)
+    else:
+        inventory = scan_legacy(legacy_root.resolve(strict=True))
+    update_status(inventory, statuses, output.parent)
+    publish(output, inventory)
+    return inventory
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--legacy-root", type=Path)
+    mode.add_argument("--refresh-status", action="store_true",
+                      help="update only the local acceptance overlay without opening the old installation")
+    parser.add_argument("--output", type=Path, default=ROOT / ".forge-local/migration-inventory.json")
+    args = parser.parse_args()
+    output = args.output.resolve()
+    local = ROOT / ".forge-local"
+    if (local.resolve() != local or not output.is_relative_to(local)
+            or output.suffix != ".json" or "evidence" in output.relative_to(local).parts):
+        parser.error("inventory must be a local JSON file outside the evidence directory")
+    try:
+        inventory = generate(output, args.legacy_root)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.error(str(error))
     print(json.dumps({"inventory": str(output), **inventory["summary"]}, ensure_ascii=False, indent=2))
 
 
