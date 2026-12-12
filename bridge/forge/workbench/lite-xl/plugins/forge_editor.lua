@@ -49,6 +49,29 @@ function ui.caption()
   return (doc:is_dirty() and "* " or "") .. name
 end
 
+-- Keep the filename (especially its extension) and dirty mark visible first.
+function ui.fit_caption(font, text, width)
+  text = text:gsub("[%c]", " ")
+  if font:get_width(text) <= width then return text end
+  local mark = text:sub(1, 2) == "* " and "* " or ""
+  local stem = text:sub(#mark + 1)
+  local prefix = mark .. "..."
+  if font:get_width(prefix) > width then
+    return mark ~= "" and font:get_width("*") <= width and "*" or ""
+  end
+  local low, high = 0, utf8.len(stem)
+  if not high then return prefix end
+  local function tail(n)
+    if n == 0 then return prefix end
+    return prefix .. stem:sub(utf8.offset(stem, -n))
+  end
+  while low < high do
+    local mid = math.floor((low + high + 1) / 2)
+    if font:get_width(tail(mid)) <= width then low = mid else high = mid - 1 end
+  end
+  return tail(low)
+end
+
 -- Pure presentation only: persisted preferences never attest to a live service.
 -- The producer supplies a per-selection/reopen generation and monotonically
 -- increasing refresh revision. Observations use system.get_time(), not wall time.
@@ -141,7 +164,8 @@ function Header:draw()
                      "left", x + pad, y, width - pad * 2, h)
     if enabled then
       table.insert(self.hits, {start=x, stop=x+width, command=control[2],
-                               doc=view and view.doc, filename=view and view.doc.abs_filename})
+                               doc=view and view.doc, filename=view and view.doc.filename,
+                               absolute=view and view.doc.abs_filename, root=core.project_dir})
     end
     x = x + width + pad
   end
@@ -151,7 +175,7 @@ function Header:draw()
     local room = right - x
     local show = room >= width + pad + 120 * SCALE
     local title_width = show and room-width-pad or room
-    local text = ui.fit(style.font, ui.caption(), title_width)
+    local text = ui.fit_caption(style.font, ui.caption(), title_width)
     common.draw_text(style.font, style.text, text, "left", x, y, title_width, h)
     if show then
       common.draw_text(style.font, style.dim, summary, "left", right-width, y, width, h)
@@ -159,18 +183,25 @@ function Header:draw()
   end
 end
 
+local function same_target(view, hit)
+  return view and view.doc == hit.doc and view.doc.abs_filename == hit.absolute
+    and view.doc.filename == hit.filename and core.project_dir == hit.root
+end
+
 function Header:on_mouse_pressed(button, x, y)
   if button ~= "left" or y < self.position.y or y >= self.position.y+self.size.y then return false end
   for _, hit in ipairs(self.hits) do
     if hit.start <= x and x < hit.stop and hit.stop <= self.position.x+self.size.x then
       local view = ui.active_doc()
-      if hit.command == "doc:save" and
-         (not view or view.doc ~= hit.doc or view.doc.abs_filename ~= hit.filename) then
+      if hit.command == "doc:save" and not same_target(view, hit) then
         core.redraw = true
         return true
       end
       if view then core.set_active_view(view) end
-      if hit.command == "doc:save" and core.active_view ~= view then return true end
+      if hit.command == "doc:save" and (core.active_view ~= view or not same_target(view, hit)) then
+        core.redraw = true
+        return true
+      end
       command.perform(hit.command)
       return true
     end

@@ -121,7 +121,14 @@ local long = string.rep("中A文", 65)..".ts"
 for w=0,200 do
   local fitted = ui.fit(style.font,long,w)
   assert(utf8.len(fitted) and style.font:get_width(fitted)<=w)
+  local caption = ui.fit_caption(style.font,"* "..long,w)
+  assert(utf8.len(caption) and style.font:get_width(caption)<=w)
+  if w>=style.font:get_width("* ....ts") then
+    assert(caption:sub(1,2)=="* " and caption:sub(-3)==".ts")
+  end
 end
+local sample = "* "..string.rep("项目/",35).."测试.ts"
+assert(ui.fit_caption(style.font,sample,style.font:get_width("* .../测试.ts"))=="* .../测试.ts")
 local function draw(width,scale)
   labels={}
   SCALE=scale
@@ -156,6 +163,33 @@ for _,item in ipairs(labels) do
 end
 assert(stale_click and #invoked==0)
 node.active_view=doc_view
+local function click_save()
+  for _,item in ipairs(labels) do
+    if item.text=="保存" then
+      assert(bar:on_mouse_pressed("left",item.x+2,bar.size.y/2))
+      assert(#invoked==0)
+      return
+    end
+  end
+  error("missing save button")
+end
+local abs = doc_view.doc.abs_filename
+doc_view.doc.abs_filename,doc_view.doc.filename=nil,"a.ts"
+draw(960,1)
+doc_view.doc.filename="b.ts"
+click_save()
+draw(960,1)
+local project = api.project_dir
+api.project_dir="D:\\other"
+click_save()
+api.project_dir=project
+draw(960,1)
+local focus = api.set_active_view
+api.set_active_view=function(view) focus(view); view.doc.filename="renamed.ts" end
+click_save()
+api.set_active_view=focus
+doc_view.doc.abs_filename,doc_view.doc.filename=abs,nil
+print("PASS: clipped filename and extension, dirty flag, relative rename, project switch and focus race")
 assert(ui.caption():find("测试",1,true) and ui.caption():find("*",1,true))
 doc_view.doc.abs_filename="D:\\项目二\\abc.ts"
 assert(ui.caption():find("项目二",1,true))
