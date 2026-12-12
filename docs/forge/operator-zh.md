@@ -4,13 +4,29 @@
 `rea` / `6.7.0`，发行标识为 `forge-local`，Node 固定为 `24.18.0`。
 当时的构建目录有 194 条 CLI 命令、314 个 MCP 名称（其中 94 个以 `forge_`
 开头）和 6 个提示。它包括开发中的声明，不能用总数推算可用数量。
-新源码、旧构建、已注册服务与当前聊天是四种不同状态。
+独立候选 `0742f99` 有 304 个 MCP 名称（含 84 个 Forge），已用自建样本直调核对下表五类文件。
+新源码、独立候选、已注册服务与当前聊天是四种不同状态。
 
 ## Agent 入口
 
 先核对当前会话实际列出的 MCP 工具，再按任务选择操作。CLI 与 MCP 复用同一服务，
 无需为每个引擎另开常驻进程。安装预演或本地构建成功不等于客户端已接入。
 配置见[本地选择](static-configuration.md)，接入核对见[本地发行](local-distribution.md)。
+
+## 常用文件：先取最少事实
+
+首个参数是显式的本地 `path`。按需读当前能力状态，不在每次查询前跑安装或诊断。
+先对照输入 SHA-256、参数、引擎版本和配置。相同才复用，缺件或不匹配时标明原因。
+历史回执用 `receipt_path` 与 `receipt_sha256` 成对定位。分页读出所需行，
+注明来源和未覆盖部分。把观察、推断和未知分开；反编译文本不是原始源码。
+
+| 问题 | 第一次读取 | 下一步与限制 |
+| --- | --- | --- |
+| PE 是什么架构、依赖什么？ | `forge_inspect_pe` 的 `value.machine` | 用原回执调用 `forge_read_pe_result`，选择 `facet: "imports"`，看 `rows[].value.dll`。仅说明声明的导入；`is_pe: false` 时停止 PE 分析 |
+| JAR 里有什么类和成员？ | `forge_inspect_java` | 只有类清单时用 `forge_disassemble_java`，指定 `class_name` 和 `engine: "javap"`，按描述符区分重载。不运行类 |
+| .NET 程序集有哪些类型？ | `forge_inspect_dotnet`，`view: "types"`、`details: false` | 用 `offset` 和 `limit` 续页；类型清单不证明执行过 |
+| APK 包名与签名是否有效？ | `inspect_android_package` 的 `summary`；验签另用 `forge_verify_apk` | 用 `receipt_path` 与 `receipt_sha256` 调用 `forge_read_android_result`。历史证据不代表文件未变，验签不证明发布者可信 |
+| 离线 PCAP 有哪些协议？ | `inspect_pcap_capture`，仅要概览时用 `detail: "summary"` | 缺具体协议事实时回读已保留视图；未覆盖字段标为未知，不启动采集 |
 
 ## 任务选路
 
@@ -32,7 +48,7 @@
 | G10 | HAP 清单 | `forge_inspect_hap` | 宿主已验；D03 另列 |
 | G11 | VM 会话 | 部分完成 | 需要指定 guest；本机不替代 |
 | G12 | Windows 调试 | 未交付 | 不声明可用 |
-| G13 | 雷电与设备 | 部分完成 | 实例归属与待核对操作未结清，不自动重试 |
+| G13 | 雷电与设备 | 部分完成 | 旧操作中断不代表成功；当前可用性由对应版本及实例的实际状态决定，不自动重试 |
 | G14 | 移动端运行 | 未交付 | 不声明可用 |
 | G15 | 实时流量 | 未交付 | 主机代理不变，不依据旧请求判定正在运行 |
 | G16 | 已保存的流量、API 文件 | `inspect_pcap_capture` 概览、`inspect_packet_capture` 字段、`forge_inspect_api_asset` 文档 | 仅已选离线文件；guest 部分未交付 |

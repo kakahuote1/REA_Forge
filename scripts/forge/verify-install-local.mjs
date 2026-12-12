@@ -15,15 +15,22 @@ import { join, relative } from "node:path";
 import { promisify } from "node:util";
 import { verificationRuntime } from "./verification-runtime.mjs";
 
-const { checkout, local, runtime: root, moduleUrl, release } =
-  await verificationRuntime(process.argv.slice(2));
+const {
+  checkout,
+  local,
+  runtime: root,
+  moduleUrl,
+  release,
+} = await verificationRuntime(process.argv.slice(2));
 const { parseClientConfiguration } = await import(
   moduleUrl("application/ClientConfigurationDocument.js")
 );
 const { forgeLocalCommand, bindForgeLocalSkill } = await import(
   moduleUrl("application/ForgeLocalLaunch.js")
 );
-const { MANAGED_SKILL_FILES } = await import(moduleUrl("application/SetupSkill.js"));
+const { MANAGED_SKILL_FILES } = await import(
+  moduleUrl("application/SetupSkill.js")
+);
 const { PRODUCT_IDENTITY } = await import(moduleUrl("identity.js"));
 const { systemWindowsNativeAuthority } = await import(
   moduleUrl("windows/WindowsNativeLoader.js")
@@ -57,6 +64,12 @@ const skill = join(home, ".agents", "skills", PRODUCT_IDENTITY.skillName);
 const selectors = {
   REA_FORGE_STATIC_CONFIG: join(home, "fixture.json"),
   REA_FORGE_DATA_ROOT: join(home, "state"),
+  ...Object.fromEntries(
+    ["REA_TSHARK_COMMAND", "REA_CAPINFOS_COMMAND"].flatMap((key) => {
+      const value = process.env[key];
+      return value?.trim() ? [[key, value]] : [];
+    }),
+  ),
 };
 const env = {
   ...(process.platform === "win32"
@@ -150,6 +163,9 @@ try {
     Object.entries(selectors).sort(),
   );
   result.checks.command_and_env = true;
+  result.offline_readers = Object.keys(selectors).filter(
+    (key) => key === "REA_TSHARK_COMMAND" || key === "REA_CAPINFOS_COMMAND",
+  );
   for (const name of MANAGED_SKILL_FILES) {
     const original = await readFile(
       join(root, "skills", PRODUCT_IDENTITY.skillName, name),
@@ -170,6 +186,22 @@ try {
   assert.equal((await readdir(client)).length, 3);
   result.checks.idempotent_plan = true;
   result.checks.retained_backups = true;
+  // Exercise a real restore only in the disposable client. Do not replace a
+  // file that no longer matches the result we just verified.
+  assert.equal(await realpath(file), file);
+  assert.equal(await realpath(recovery), recovery);
+  assert.equal(await readFile(file, "utf8"), actual);
+  const backup = await readFile(recovery, "utf8");
+  assert.equal(backup, source);
+  await writeFile(file, backup, "utf8");
+  const restored = await readFile(file, "utf8");
+  assert.equal(restored, source);
+  assert.deepEqual(
+    Object.keys(parseClientConfiguration(restored, "toml").servers),
+    ["keep_me"],
+  );
+  assert.equal(await readFile(previous, "utf8"), "keep");
+  result.checks.disposable_client_restored = true;
   result.launcher_sha256 = hash(await readFile(launcher));
   result.catalog_sha256 = hash(
     await readFile(join(root, "dist/mcp-catalog.json")),

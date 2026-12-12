@@ -2,7 +2,15 @@ import type { DoctorProviderInspection } from "./Doctor.js";
 import { snapshotEnvironment } from "../process/snapshotEnvironment.js";
 import { compareUnicodeCodePoints } from "../domain/unicodeCodePointOrder.js";
 
+// The offline PCAP reader is not a deep-analysis provider. Doctor does not
+// publish its executable selectors; never persist PATH or invent defaults.
+export const PCAP_REGISTRATION_PATHS = [
+  "REA_TSHARK_COMMAND",
+  "REA_CAPINFOS_COMMAND",
+] as const;
+
 const SELECTED_REGISTRATION_SETTINGS = [
+  ...PCAP_REGISTRATION_PATHS,
   "REA_ANALYSIS_PROVIDER",
   "REA_GHIDRA_STARTUP_TIMEOUT_MS",
   "REA_HOPPER_STARTUP_TIMEOUT_MS",
@@ -22,7 +30,10 @@ export const explicitSetupRegistrationEnvironment = (
   return Object.fromEntries(
     SELECTED_REGISTRATION_SETTINGS.flatMap((key) => {
       const value = selected[key];
-      return value === undefined ? [] : [[key, value]];
+      if (value === undefined) return [];
+      if (PCAP_REGISTRATION_PATHS.some((path) => path === key) && !value.trim())
+        return [];
+      return [[key, value]];
     }),
   );
 };

@@ -18,6 +18,7 @@ import {
   snapshotEnvironment,
 } from "../process/snapshotEnvironment.js";
 import { dshDocument } from "./DshCordisPatch.js";
+import { PCAP_REGISTRATION_PATHS } from "./SetupRegistrationEnvironment.js";
 import type { McpToolTimeoutInputs } from "../mcpStartupPolicy.js";
 import type { AnalysisProviderSelector } from "../contracts/providerSelection.js";
 
@@ -46,7 +47,7 @@ export const clientRegistrationEnvironment = (
     );
     if (!result.ok || validation === "fragment") return result;
     // Cordis has already validated its own unresolved expressions.
-    const issue = forgePathError(
+    const issue = registrationPathError(
       snapshotEnvironment(result.value, platform),
       platform,
     );
@@ -134,12 +135,15 @@ export const clientRegistrationEnvironmentDetailsWithBudget = async (
 
 // Forge is optional. A fragment can inherit one of these keys from another
 // scope, so enforce the pair only after the client's layers have been merged.
-const forgePathError = (
+const registrationPathError = (
   environment: Readonly<Record<string, string>>,
   platform: NodeJS.Platform,
 ): ConfigurationError | undefined => {
-  const keys = ["REA_FORGE_STATIC_CONFIG", "REA_FORGE_DATA_ROOT"];
-  if (keys.every((key) => environment[key] === undefined)) return undefined;
+  const pair = ["REA_FORGE_STATIC_CONFIG", "REA_FORGE_DATA_ROOT"];
+  const keys = pair.some((key) => environment[key] !== undefined) ? pair : [];
+  for (const key of PCAP_REGISTRATION_PATHS) {
+    if (environment[key]?.trim()) keys.push(key);
+  }
   const invalid = keys.filter((key) => {
     const value = environment[key];
     if (!value || value.includes("\0")) return true;
@@ -149,8 +153,7 @@ const forgePathError = (
       : !posix.isAbsolute(value);
   });
   if (invalid.length === 0) return undefined;
-  const constraint =
-    "Requires an explicit absolute path for Forge registration";
+  const constraint = "Requires an explicit absolute path for registration";
   return new ConfigurationError(`${invalid.join(", ")}: ${constraint}`, {
     settings: invalid.map((setting) => ({ setting, constraint })),
   });
@@ -168,7 +171,7 @@ const validatedDetails = (
       : parseEnvironment(runtimeEnvironment);
   if (!validated.ok) return validated;
   if (validation === "effective") {
-    const issue = forgePathError(runtimeEnvironment, platform);
+    const issue = registrationPathError(runtimeEnvironment, platform);
     if (issue !== undefined) return err(issue);
   }
   return ok({

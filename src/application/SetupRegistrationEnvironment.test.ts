@@ -25,6 +25,42 @@ it("preserves explicit Forge selectors without persisting ambient configuration"
   });
 });
 
+it("keeps explicit offline readers independently without exporting PATH", () => {
+  const settings = explicitSetupRegistrationEnvironment(
+    {
+      rea_tshark_command: "D:\\离线 工具\\tshark.exe",
+      REA_CAPINFOS_COMMAND: "  ",
+      PATH: "/private",
+    },
+    "win32",
+  );
+  expect(settings).toEqual({ REA_TSHARK_COMMAND: "D:\\离线 工具\\tshark.exe" });
+  expect(
+    clientRegistrationEnvironment(undefined, settings, "effective", "win32").ok,
+  ).toBe(true);
+  for (const key of ["REA_TSHARK_COMMAND", "REA_CAPINFOS_COMMAND"]) {
+    const bad = clientRegistrationEnvironment(
+      undefined,
+      { [key]: "\\private\\reader.exe" },
+      "effective",
+      "win32",
+    );
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error.message).toContain(key);
+      expect(bad.error.message).not.toContain("private");
+    }
+    expect(
+      clientRegistrationEnvironment(
+        undefined,
+        { [key]: "/usr/bin/reader" },
+        "effective",
+        "linux",
+      ).ok,
+    ).toBe(true);
+  }
+});
+
 it("folds Windows aliases only, with the last spelling winning", () => {
   const env = {
     REA_FORGE_DATA_ROOT: "old",
@@ -97,6 +133,8 @@ it("preflights, updates and re-reads an isolated Codex config exactly once", asy
   const env = {
     REA_FORGE_STATIC_CONFIG: join(root, "本地 配置", "tools.json"),
     REA_FORGE_DATA_ROOT: join(root, "数据"),
+    REA_TSHARK_COMMAND: join(root, "readers", "tshark"),
+    REA_CAPINFOS_COMMAND: join(root, "readers", "capinfos"),
   };
   const command = forgeLocalCommand(["mcp"]);
   try {

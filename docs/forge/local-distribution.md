@@ -33,8 +33,22 @@ Use exactly 7 or 40 lowercase hexadecimal characters. The ID selects
 Verify the artifact against its build receipt first. A missing release fails
 without falling back to the checkout. Omitting the option tests the checkout.
 
+For an independent installation, replace `--release <id>` with
+`--installed <id> <absolute-releases-directory>` in either command. Use
+the pinned runtime. The directory must be outside the checkout; the
+verifier checks `<id>/package`, its launcher, catalog and direct dependencies.
+This checks location, not authenticity. The CLI and server run from the
+selected installation; the verification harness itself lives in the checkout.
+
+Windows offline PCAP inspection requires absolute paths to the selected
+`REA_TSHARK_COMMAND` and `REA_CAPINFOS_COMMAND` binaries. Supply them to setup
+and the install check. Missing or blank settings do not copy the caller's
+PATH. For APK metadata, check the registered JADX JAR and JDK separately;
+signature verification alone does not establish package metadata.
+
 The install check uses a disposable home to verify the actual launcher,
 installed skill files, backup contents and a second plan with no changes.
+It restores the disposable client's original configuration and reads it back.
 The baseline check runs CLI and stdio from a temporary directory, compares the
 live tool names with the packaged catalog and contracts, then reads a generated
 ZIP and checks cleanup. It does not exercise device actions, replace
