@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import sys
+
+from common.paths import CONFIG_PATH, PRIVATE_ROOT
 
 from common.static_files import bounded_file, identity, pinned, sha256_file, stage_input
 from android_build.project_files import load_receipt, validate_apk
@@ -23,11 +26,27 @@ def verification(path: Path, selected: dict, workspace: Path, values: dict) -> d
             "stdout": identity(stdout), "stderr": identity(stderr), **timing}
 
 
+def verification_input_root(request: Path) -> Path:
+    # OwnedStaticHelper releases this private directory only after all children
+    # have stopped. Retain the verification logs and receipt, not the APK.
+    owner = request.parent
+    if (request.name != "request.json" or owner.parent != PRIVATE_ROOT / "tmp"
+            or not owner.name.startswith("forge-apk_signing-request-")
+            or CONFIG_PATH != owner / "configuration.json"
+            or request.resolve(strict=True) != request or not request.is_file()
+            or CONFIG_PATH.resolve(strict=True) != CONFIG_PATH or not CONFIG_PATH.is_file()):
+        raise ValueError("APK verification requires its own private request directory")
+    return owner
+
+
 def verify(values: dict, selected: dict, workspace: Path) -> dict:
-    target, source = stage_input(selected, values["path"], workspace, leaf="input.apk", maximum=256 * 1024 * 1024)
+    scratch = verification_input_root(Path(sys.argv[1]))
+    target, source = stage_input(selected, values["path"], scratch, leaf="input.apk", maximum=256 * 1024 * 1024)
     target["kind"] = "file"
     validate_apk(source)
     result = verification(source, selected, workspace, values)
+    if sha256_file(source) != target["sha256"]:
+        raise ValueError("staged APK changed during verification")
     if sha256_file(Path(target["path"])) != target["sha256"]:
         raise ValueError("original APK changed during verification")
     return {"kind": "android-signature", "action": "verify", "target": target, "verification": result, "artifacts": [], "engine": engine(selected, "apksigner", {})}

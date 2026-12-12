@@ -12,7 +12,7 @@ import {
   rmdir,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -210,6 +210,22 @@ try {
       verified.result.verification.certificate_sha256,
       signed.result.verification.certificate_sha256,
     );
+    const retained = dirname(verified.result.receipt_path);
+    assert.deepEqual((await readdir(retained)).sort(), [
+      "receipt.json",
+      "verify.out",
+      "verify.stderr",
+    ]);
+    const reread = await call("forge_read_android_result", reference(verified));
+    assert.equal(reread.result.historical_readback, true);
+    assert.deepEqual(reread.result.verification, verified.result.verification);
+    for (const log of [
+      reread.result.verification.stdout,
+      reread.result.verification.stderr,
+    ]) {
+      assert.equal(dirname(log.path), retained);
+      assert.equal(sha(await readFile(log.path)), log.sha256);
+    }
     const declarations = await call("inspect_apk_signature", {
       path: signedApk,
     });
@@ -366,11 +382,15 @@ try {
     const invalid = join(fixtures, "invalid.apk");
     await writeFile(invalid, "not an APK");
     await reject("forge_prepare_android_project", { path: invalid });
+    await reject("forge_verify_apk", { path: invalid });
     const unsigned = await call("forge_verify_apk", {
       path: built.result.artifacts[0].path,
     });
     assert.notEqual(unsigned.result.verification.status, "verified");
-    return { negative_cases: 7 };
+    assert.ok(
+      !(await readdir(dirname(unsigned.result.receipt_path))).includes("input.apk"),
+    );
+    return { negative_cases: 8 };
   });
   await step("test_key_reuse", async () => {
     const key = signed.result.signing_identity;
@@ -386,6 +406,11 @@ try {
     return value;
   });
   await step("native_deadline_cancel_recovery", async () => {
+    const expired = await reject("forge_verify_apk", {
+      path: signedApk,
+      timeout_ms: 1,
+    });
+    assert.equal(expired.error.code, "provider_timeout");
     const failure = await reject("forge_disassemble_dex", {
       path: assembled.result.artifacts[0].path,
       timeout_ms: 1,
