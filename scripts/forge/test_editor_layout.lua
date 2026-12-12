@@ -4,11 +4,23 @@ local invoked, labels, bar, doc_view = {}, {}, nil, nil
 local old = function() error("no external process permitted") end
 os.execute, io.popen = old, old
 SCALE, DATADIR = 1, "fixture"
+local advances
+if arg[1] == "--advances" then
+  advances = {}
+  for line in io.lines() do
+    local code, width = line:match("^(%d+) ([%d.]+)$")
+    advances[assert(tonumber(code))] = assert(tonumber(width))
+  end
+  assert(advances[65])
+end
 local function font(w)
   return {
     get_width = function(_, s)
       local result = 0
-      for _, c in utf8.codes(s) do result = result + (c < 128 and w or 2*w) end
+      for _, c in utf8.codes(s) do
+        local width = advances and math.ceil(assert(advances[c]) * 15 * w / 7)
+        result = result + (width or (c < 128 and w or 2*w))
+      end
       return result
     end,
     get_height = function() return w * 2 end
@@ -20,6 +32,7 @@ local common = {}
 local api = { project_dir = "D:\\项目", root_view = {root_node = {update_layout=function() end}} }
 local node = { split = function(_,side,view) assert(side=="up"); bar=view end }
 function api.root_view.root_node:get_node_for_view(view)
+  if api.command_view and api.command_view == view then return {active_view=view} end
   if node.active_view == view then return node end
 end
 function api.root_view:get_primary_node() return node end
@@ -74,12 +87,30 @@ local function draw(width,scale)
 end
 draw(900,1)
 assert(#invoked==0 and ui.active_doc()==nil)
-doc_view={doc={abs_filename="D:\\项目\\测试\\"..long, is_dirty=function() return true end}}
+doc_view={context="session",doc={abs_filename="D:\\项目\\测试\\"..long, is_dirty=function() return true end}}
 node.active_view=doc_view
 for _,s in ipairs{1,1.25,1.5,1.75,2} do
   for _,w in ipairs{0,8,30,96,240,480,680,960,1280,1920} do draw(w,s) end
 end
 assert(#invoked==0 and ui.active_doc()==doc_view)
+api.command_view={context="application", doc={filename="command",is_dirty=function() return false end}}
+api.active_view=api.command_view
+assert(ui.active_doc()==doc_view)
+api.active_view=bar
+api.last_active_view=api.command_view
+assert(ui.active_doc()==doc_view)
+draw(960,1)
+local other={context="session",doc={filename="other.md",is_dirty=function() return false end}}
+node.active_view=other
+local stale_click=false
+for _,item in ipairs(labels) do
+  if item.text=="保存" then
+    stale_click=true
+    bar:on_mouse_pressed("left",item.x+2,bar.size.y/2)
+  end
+end
+assert(stale_click and #invoked==0)
+node.active_view=doc_view
 assert(ui.caption():find("测试",1,true) and ui.caption():find("*",1,true))
 doc_view.doc.abs_filename="D:\\项目二\\abc.ts"
 assert(ui.caption():find("项目二",1,true))
@@ -147,3 +178,4 @@ for _,w in ipairs{30,160,300,650,960,1920} do draw(w,1.5) end
 ui.set_display(nil)
 assert(#invoked==1)
 print("PASS: read-only status, prior boot, wrong instance, failed refresh, stale request and independent sources")
+if advances then print("PASS: measured font advances, command field excluded, stale save refused") end

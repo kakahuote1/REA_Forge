@@ -90,6 +90,56 @@ class PreservationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_copy()
 
+    def test_rehearsal_does_not_need_source_or_persist_a_second_copy(self):
+        (self.src / ".journal" / "draft.json").write_text(json.dumps({"journal_sha256": self.hash}))
+        (self.src / ".journal" / "draft.content").write_bytes(b"first")
+        (self.src / "projects" / "empty").mkdir()
+        initial = self.run_copy()
+        self.src.rename(self.root / "offline")
+        before = set(self.root.iterdir())
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected process")):
+            proof = api["rehearse"](self.out, initial["snapshot"], self.root)
+        self.assertEqual(set(self.root.iterdir()), before)
+        for field in ("snapshot", "file_count", "logical_bytes", "history", "drafts", "unique_objects"):
+            self.assertEqual(initial[field], proof[field])
+        self.assertTrue(proof["temporary_tree_released"])
+        self.assertFalse(proof["retirement_authorized"])
+
+    def test_tampering_is_detected_without_repair_or_partial_output(self):
+        identity = self.run_copy()["snapshot"]
+        path = self.out / "objects" / self.hash
+        path.write_bytes(b"later")
+        before = set(self.root.iterdir())
+        with self.assertRaises(ValueError):
+            api["rehearse"](self.out, identity, self.root)
+        self.assertEqual(path.read_bytes(), b"later")
+        path.write_bytes(b"first")
+        manifest = self.out / "manifests" / (identity + ".json")
+        manifest.write_bytes(manifest.read_bytes() + b" ")
+        with self.assertRaises(ValueError):
+            api["rehearse"](self.out, identity, self.root)
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_invalid_manifest_cannot_escape_or_merge_paths(self):
+        identity = self.run_copy()["snapshot"]
+        directory = self.out / "manifests"
+        original = json.loads((directory / (identity + ".json")).read_bytes())
+        for bad in ["../outside", "projects/../x", "projects/C:other", "/root", "projects/a\\b",
+                    "projects//doc", "projects/CON.txt", "projects/trailing.", ".git/config",
+                    "projects/草稿.MD", "projects/node_modules/a.js", "projects/./abc", "templates"]:
+            with self.subTest(bad=bad):
+                obj = {**original, "files": {**original["files"], bad: original["files"]["projects/草稿.md"]}}
+                obj["logical_bytes"] += 5
+                data = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+                digest = hashlib.sha256(data).hexdigest()
+                (directory / (digest + ".json")).write_bytes(data)
+                with self.assertRaises(ValueError):
+                    api["rehearse"](self.out, digest, self.root)
+        for bad in ("../other", "a" * 63, "X" * 64):
+            with self.assertRaises(ValueError):
+                api["rehearse"](self.out, bad, self.root)
+        self.assertFalse((self.root / "outside").exists())
+
     def test_reject_unstable_source_before_publishing(self):
         original = api["catalog"]
         def mutate(root):

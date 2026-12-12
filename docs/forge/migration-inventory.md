@@ -65,6 +65,18 @@ Each file is limited to 4 MiB, each tree to 32 MiB and 4096 entries. Unselected
 top-level items (including run records, imports and TypeScript configuration)
 and nested dependency or Git directories remain with their original owner.
 An archive does not clear those dependencies. Use
+`python -B -I scripts/forge/preserve-workbench.py --rehearse <snapshot-sha256>`
+to independently check a known snapshot ID. This reconstructs the selected
+files and empty folders in new private scratch, verifies the reconstructed
+tree and history/draft links, and releases only that scratch. It does not
+read the old workspace, launch scripts or replace an existing library.
+The snapshot ID must come from a trusted record, not directory discovery.
+Skipped items are still outside the guarantee. Use
 `python -B -I scripts/forge/test_preserve_workbench.py` for synthetic checks.
 The separate headless layout fixture is `texlua scripts/forge/test_editor_layout.lua`;
 it exercises mock font metrics and does not launch Lite XL.
+With FontTools and texlua available,
+`python -B -I scripts/forge/test_editor_fonts.py --fonts <lite-xl-data-fonts>`
+checks glyph coverage and reruns that fixture using the local Fira Sans and
+Noto CJK advance tables. The measurements exclude kerning, hinting, actual
+window rendering and arbitrary characters in user filenames.

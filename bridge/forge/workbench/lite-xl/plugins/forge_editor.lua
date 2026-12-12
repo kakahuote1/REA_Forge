@@ -32,7 +32,7 @@ end
 function ui.active_doc()
   for _, view in ipairs({core.active_view or false, core.last_active_view or false,
                          core.root_view:get_primary_node().active_view or false}) do
-    if view and view.doc and view.doc.is_dirty then
+    if view and view.context == "session" and view.doc and view.doc.is_dirty then
       local node = core.root_view.root_node:get_node_for_view(view)
       if node and node.active_view == view then return view end
     end
@@ -132,12 +132,15 @@ function Header:draw()
   for _, control in ipairs(controls) do
     local width = math.ceil(style.font:get_width(control[1])) + pad * 2
     if right - x < width + 90 * SCALE then break end
-    local enabled = control[2] ~= "doc:save" or ui.active_doc() ~= nil
+    local saving = control[2] == "doc:save"
+    local view = saving and ui.active_doc()
+    local enabled = not saving or view ~= nil
     renderer.draw_rect(x, y + 2, width, h - 4, style.background3)
     common.draw_text(style.font, enabled and style.text or style.dim, control[1],
                      "left", x + pad, y, width - pad * 2, h)
     if enabled then
-      table.insert(self.hits, {start=x, stop=x+width, command=control[2]})
+      table.insert(self.hits, {start=x, stop=x+width, command=control[2],
+                               doc=view and view.doc, filename=view and view.doc.abs_filename})
     end
     x = x + width + pad
   end
@@ -160,8 +163,13 @@ function Header:on_mouse_pressed(button, x, y)
   for _, hit in ipairs(self.hits) do
     if hit.start <= x and x < hit.stop and hit.stop <= self.position.x+self.size.x then
       local view = ui.active_doc()
-      if hit.command == "doc:save" and not view then return true end
+      if hit.command == "doc:save" and
+         (not view or view.doc ~= hit.doc or view.doc.abs_filename ~= hit.filename) then
+        core.redraw = true
+        return true
+      end
       if view then core.set_active_view(view) end
+      if hit.command == "doc:save" and core.active_view ~= view then return true end
       command.perform(hit.command)
       return true
     end

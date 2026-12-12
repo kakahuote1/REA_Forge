@@ -7,8 +7,10 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import re
 import stat
+import tempfile
 import time
 
 LOCAL = Path(__file__).resolve().parents[2] / ".forge-local"
@@ -170,14 +172,104 @@ def preserve(source, output):
             "retirement_authorized": False}
 
 
+def unique_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate manifest key")
+        obj[key] = value
+    return obj
+
+
+def verified_plan(store, identity):
+    if not re.fullmatch("[0-9a-f]{64}", identity):
+        raise ValueError("expected a snapshot digest")
+    data = stable_bytes(store / "manifests" / (identity + ".json"), MAX_FILE)
+    if sha(data) != identity:
+        raise ValueError("manifest digest mismatch")
+    plan = json.loads(data, object_pairs_hook=unique_keys)
+    if (not isinstance(plan, dict) or set(plan) != {"schema", "directories", "files", "omitted", "logical_bytes"}
+            or type(plan["schema"]) is not int or plan["schema"] != 1
+            or not isinstance(plan["files"], dict) or not isinstance(plan["directories"], list)
+            or not isinstance(plan["omitted"], list)
+            or any(not isinstance(item, str) for item in plan["omitted"])
+            or sum(len(plan[key]) for key in ("files", "directories", "omitted")) > MAX_ENTRIES):
+        raise ValueError("invalid snapshot schema")
+    folders, files = plan["directories"], plan["files"]
+    seen, parents = set(), set()
+    for folder, names in ((True, folders), (False, files)):
+        for name in names:
+            if not isinstance(name, str):
+                raise ValueError("invalid snapshot path")
+            parts = name.split("/")
+            if (parts[0] not in SCOPES or len(parts) > 17 or name.casefold() in seen
+                    or (len(parts) > 1 and "/".join(parts[:-1]) not in parents)
+                    or any(not p or p.endswith((" ", ".")) or p.casefold() in (".git", "node_modules")
+                           or PureWindowsPath(p).is_reserved() or re.search(r'[\\:*?"<>|\x00-\x1f]', p)
+                           for p in parts)):
+                raise ValueError("invalid or ambiguous snapshot path")
+            seen.add(name.casefold())
+            if folder:
+                parents.add(name)
+    if not SCOPES.issubset(parents):
+        raise ValueError("missing editor collections")
+    total = 0
+    for info in files.values():
+        if (not isinstance(info, dict) or set(info) != {"bytes", "sha256"} or type(info["bytes"]) is not int
+                or not 0 <= info["bytes"] <= MAX_FILE or not isinstance(info["sha256"], str)
+                or not re.fullmatch("[0-9a-f]{64}", info["sha256"])):
+            raise ValueError("invalid snapshot entry")
+        total += info["bytes"]
+    if type(plan["logical_bytes"]) is not int or total > MAX_BYTES or total != plan["logical_bytes"]:
+        raise ValueError("snapshot byte budget mismatch")
+    return plan
+
+
+def rehearse(store, identity, scratch):
+    """Restore into fresh private scratch and verify it without reading the source."""
+    if not scratch.is_relative_to(LOCAL) or not store.is_relative_to(LOCAL):
+        raise ValueError("private directories required")
+    directory(scratch)
+    plan = verified_plan(store, identity)
+    objects = store / "objects"
+    with tempfile.TemporaryDirectory(dir=scratch, prefix="editor-restore-") as temp:
+        target = Path(temp)
+        for folder in plan["directories"]:
+            (target / folder).mkdir()
+        for name, info in plan["files"].items():
+            body = stable_bytes(objects / info["sha256"], info["bytes"])
+            if len(body) != info["bytes"] or sha(body) != info["sha256"]:
+                raise ValueError("object content mismatch")
+            with (target / name).open("xb") as stream:
+                stream.write(body)
+        if catalog(target) != {**plan, "omitted": []}:
+            raise ValueError("reconstructed library does not match")
+        history, drafts = validate_links(plan["files"], objects)
+    if target.exists():
+        raise ValueError("unexpected retained restore tree")
+    return {"snapshot": identity, "file_count": len(plan["files"]), "logical_bytes": plan["logical_bytes"],
+            "directories": len(plan["directories"]), "omitted_count": len(plan["omitted"]),
+            "unique_objects": len({info["sha256"] for info in plan["files"].values()}),
+            "history": history, "drafts": drafts, "temporary_tree_released": True,
+            "retirement_authorized": False}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scripts", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--scripts", type=Path)
+    mode.add_argument("--rehearse", metavar="SNAPSHOT_SHA256",
+                      help="temporarily reconstruct and verify one archive, without reading the source")
     args = parser.parse_args()
-    if args.scripts.name != "scripts" or args.scripts.parent.name != "workbench":
+    if args.scripts and (args.scripts.name != "scripts" or args.scripts.parent.name != "workbench"):
         parser.error("specify the workbench/scripts directory")
     try:
-        result = preserve(args.scripts, LOCAL / "workbench-preserved")
+        store = LOCAL / "workbench-preserved"
+        if args.rehearse is not None:
+            directory(LOCAL / "tmp", create=True)
+            result = rehearse(store, args.rehearse, LOCAL / "tmp")
+        else:
+            result = preserve(args.scripts, store)
     except (ValueError, OSError, RecursionError) as error:
         parser.error("snapshot not confirmed: " + (str(error) if type(error) is ValueError else type(error).__name__))
     print(json.dumps(result))
