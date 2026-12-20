@@ -6,6 +6,7 @@ export interface LdPlayerInstanceObservation {
   readonly physicalGeneration: string;
   readonly machineUuid: string;
   readonly androidStarted: boolean;
+  readonly identityEvidence?: Readonly<Record<string, unknown>>;
   readonly runtime: {
     readonly playerPid: number | null;
     readonly playerStartTicks: string | null;

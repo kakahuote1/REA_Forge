@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ManagementPreflight } from "./EnvironmentManagement.js";
 import {
   AnalysisCancelledError,
   AnalysisCapabilityUnavailableError,
@@ -70,6 +71,30 @@ export class LdPlayerCaseBinding {
     if (this.#cases.get(caseId) !== binding)
       throw unavailable("The LDPlayer case closed during observation");
     return { binding, observation };
+  }
+
+  /** Read-only: even a stopped instance is not a grant to perform a mutation. */
+  async inspectManagement(caseId: string, signal?: AbortSignal): Promise<ManagementPreflight> {
+    const { observation, binding } = await this.requireCase(caseId, signal);
+    const evidence = observation.identityEvidence;
+    const pending = evidence?.outstanding;
+    const runtime = observation.runtime;
+    const noProcesses = runtime.playerPid === null && runtime.vmPid === null &&
+      runtime.playerStartTicks === null && runtime.vmStartTicks === null;
+    const stopped = evidence?.stopped === true && evidence.runtimeState === 0 &&
+      observation.androidStarted === false && noProcesses;
+    const registered = evidence?.registeredCreation === true;
+    return {
+      targetId: "ldplayer:" + binding.instanceIndex,
+      objectName: observation.name,
+      generation: binding.physicalGeneration,
+      protected: !registered,
+      ready: registered && stopped && pending === "none",
+      occupancy: !registered ? "borrowed" : stopped ? "idle" :
+        observation.androidStarted || !noProcesses ? "busy" : "unknown",
+      outstanding: pending === "none" || pending === "pending" ? pending : "unknown",
+      facts: { machineUuid: binding.machineUuid, stopped, registered },
+    };
   }
 
   async #inspect(index: number, signal?: AbortSignal) {

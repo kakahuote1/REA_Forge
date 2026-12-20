@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.paths import PRIVATE_ROOT
 from common.process_identity import process_start
 from common.static_files import identity, pinned, read_json, read_operator_configuration, run_native
+from ldplayer.recovery import stopped
 
 
 def physical(path: Path, *, directory: bool = False) -> dict:
@@ -127,7 +128,49 @@ def observe_instance(root: Path, row: dict, *, private_root=PRIVATE_ROOT) -> dic
             raise ValueError("created-instance marker changed during observation")
         generation = registered_generation(record)
     return {"index": index, "name": row["name"], "physicalGeneration": generation, "machineUuid": machine_uuid.lower(), "androidStarted": row["androidStarted"], "runtime": runtime,
-            "identityEvidence": {"anchors": anchors, "descriptorSha256": hashlib.sha256(raw).hexdigest(), "processCreationClock": "Windows FILETIME100ns since1601; unavailable is null", "runtimeState": row["runtimeState"], "display": row["display"], "list2Layout": "index,title,top,bind,started,playerPid,vmPid,width,height,dpi"}}
+            "identityEvidence": {"registeredCreation": record is not None, "anchors": anchors, "descriptorSha256": hashlib.sha256(raw).hexdigest(), "processCreationClock": "Windows FILETIME100ns since1601; unavailable is null", "runtimeState": row["runtimeState"], "display": row["display"], "list2Layout": "index,title,top,bind,started,playerPid,vmPid,width,height,dpi"}}
+
+
+def management_lane(state):
+    """Probe an existing owner lock without creating state or waiting for its owner.
+
+    This is a point-in-time observation, not a lease. The writer must recheck.
+    """
+    import msvcrt
+
+    pending = state / "runtime.pending.json"
+    lock = state / "runtime.lock"
+    try:
+        physical(state, directory=True)
+        try:
+            pending.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return "pending"
+        physical(lock)
+        before = lock.lstat()
+        if before.st_size != 1 or before.st_nlink != 1:
+            return "unknown"
+        with lock.open("rb") as stream:
+            if not os.path.samestat(before, os.fstat(stream.fileno())):
+                return "unknown"
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBRLCK, 1)
+            except OSError:
+                return "unknown"
+            try:
+                try:
+                    pending.lstat()
+                except FileNotFoundError:
+                    if os.path.samestat(before, lock.lstat()):
+                        return "none"
+                    return "unknown"
+                return "pending"
+            finally:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+    except (OSError, ValueError):
+        return "unknown"
 
 
 def execute(operation: str, values: dict) -> dict:
@@ -156,6 +199,11 @@ def execute(operation: str, values: dict) -> dict:
     else:
         rows = [row for row in rows if row["index"] > 0]
     observations = [observe_instance(root, row) for row in rows]
+    if operation == "forge_observe_ldplayer_instance":
+        observation = observations[0]
+        evidence = observation["identityEvidence"]
+        evidence["stopped"] = stopped(observation)
+        evidence["outstanding"] = management_lane(PRIVATE_ROOT / "work/ldplayer-state")
     return {"operation": operation, "target": identity(console), "result": {"instances": observations, "listEncoding": encoding, "timing": timing}, "workspace": str(workspace), "sample_execution": False, "network_used": False}
 
 
