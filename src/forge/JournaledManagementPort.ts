@@ -67,30 +67,36 @@ export class JournaledManagementPort implements EnvironmentManagementPort {
       throw refuse("Management requires an existing canonical private directory");
     }
     const path = join(root, "management.pending.json");
-    const file = await open(path, "wx", 0o600).catch((cause: unknown) => {
+    const file = await open(path, "wx+", 0o600).catch((cause: unknown) => {
       if (cause && typeof cause === "object" && "code" in cause && cause.code === "EEXIST")
         throw refuse("Management pending or unresolved; inspect the prior outcome before proceeding");
       throw cause;
     });
     // An interrupted initialization or unknown outcome leaves even an empty
     // journal in place. Never remove a path now owned by a different file.
-    let release = false;
+    let phase: "writing" | "reserved" | "submitted" | "verified" = "writing";
     try {
       const identity = await file.stat({ bigint: true });
+      const reservation = Buffer.from(JSON.stringify({
+        version: 1, attempt: randomUUID(), startedAt: new Date().toISOString(),
+        operation: intent.operation, targetId: intent.targetId, objectName: intent.objectName,
+        generation: preflight.generation,
+      }));
       const checkOwnership = async () => {
         const entry = await lstat(path, { bigint: true });
         if (!entry.isFile() || entry.nlink !== 1n || entry.ino === 0n ||
             identity.ino !== entry.ino || identity.dev !== entry.dev)
           throw refuse("Management journal ownership changed; stopping without cleanup");
+        // A different reservation can be written to the same file, without changing its inode.
+        const actual = Buffer.alloc(reservation.length + 1);
+        const { bytesRead } = await file.read(actual, 0, actual.length, 0);
+        if (bytesRead !== reservation.length || !actual.subarray(0, bytesRead).equals(reservation))
+          throw refuse("Management reservation changed; stopping without cleanup");
       };
       try {
-        await file.writeFile(JSON.stringify({
-          version: 1, attempt: randomUUID(), startedAt: new Date().toISOString(),
-          operation: intent.operation, targetId: intent.targetId, objectName: intent.objectName,
-          generation: preflight.generation,
-        }));
+        await file.writeFile(reservation);
         await file.sync();
-        release = true;
+        phase = "reserved";
         signal?.throwIfAborted();
         recheck?.();
         const current = structuredClone(await this.inspect(intent, signal));
@@ -100,10 +106,15 @@ export class JournaledManagementPort implements EnvironmentManagementPort {
         await checkOwnership();
         recheck?.();
         signal?.throwIfAborted();
-        release = false;
+        phase = "submitted";
         const previous = current.generation;
         await this.backend.submit(intent, structuredClone(current), signal);
+        // A late response from a cancelled backend is not a new authorization.
+        signal?.throwIfAborted();
+        await checkOwnership();
+        signal?.throwIfAborted();
         const result = await this.backend.verify(intent, current, signal);
+        signal?.throwIfAborted();
         if (result.verified !== true || result.affectedCount !== 1 ||
             result.operation !== intent.operation || result.targetId !== intent.targetId ||
             result.objectName !== intent.objectName || result.previousGeneration !== previous ||
@@ -111,12 +122,14 @@ export class JournaledManagementPort implements EnvironmentManagementPort {
             result.generation === previous) {
           throw refuse("Management postflight did not establish exactly one matching change");
         }
-        release = true;
+        phase = "verified";
         return { applied: true, operation: result.operation, targetId: result.targetId,
           objectName: result.objectName, previousGeneration: previous, generation: result.generation };
       } finally {
-        if (release) {
+        if (phase === "reserved" || phase === "verified") {
           await checkOwnership();
+          // Before submit cancellation is safe to release. After submit it is ambiguous.
+          if (phase === "verified") signal?.throwIfAborted();
           await unlink(path);
         }
       }

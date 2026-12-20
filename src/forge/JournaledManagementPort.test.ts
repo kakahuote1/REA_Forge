@@ -98,6 +98,57 @@ it.each([{ verified: false }, { targetId: "other" }, { objectName: "other" },
   },
 );
 
+it.each(["submit", "verify"] as const)("keeps the pending record if cancelled during %s", async phase => {
+  const root = await sandbox();
+  const controller = new AbortController();
+  const { backend, port } = fixture(root);
+  try {
+    if (phase === "submit") {
+      vi.mocked(backend.submit).mockImplementationOnce(async () => controller.abort());
+    } else {
+      vi.mocked(backend.verify).mockImplementationOnce(async () => {
+        controller.abort();
+        return structuredClone(after);
+      });
+    }
+    await expect(port.applyOne(request, before, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(backend.verify).toHaveBeenCalledTimes(phase === "submit" ? 0 : 1);
+    await expect(fixture(root).port.applyOne(request, before)).rejects.toThrow("pending");
+    expect(await readdir(root)).toEqual(["management.pending.json"]);
+  } finally {
+    await port.close();
+    await rm(root, { recursive: true });
+  }
+});
+
+it.each(["inspect", "submit", "verify"] as const)("keeps an in-place change made during %s", async phase => {
+  const root = await sandbox();
+  const { backend, port } = fixture(root);
+  const path = join(root, "management.pending.json");
+  const revise = async () => {
+    const record = JSON.parse(await readFile(path, "utf8"));
+    await writeFile(path, JSON.stringify({ ...record, generation: "d".repeat(64) }));
+  };
+  try {
+    if (phase === "inspect") vi.mocked(backend.inspect).mockImplementationOnce(async () => {
+      await revise();
+      return structuredClone(before);
+    });
+    if (phase === "submit") vi.mocked(backend.submit).mockImplementationOnce(revise);
+    if (phase === "verify") vi.mocked(backend.verify).mockImplementationOnce(async () => {
+      await revise();
+      return structuredClone(after);
+    });
+    await expect(port.applyOne(request, before)).rejects.toThrow("reservation changed");
+    expect(backend.submit).toHaveBeenCalledTimes(phase === "inspect" ? 0 : 1);
+    expect(backend.verify).toHaveBeenCalledTimes(phase === "verify" ? 1 : 0);
+    expect(JSON.parse(await readFile(path, "utf8")).generation).toBe("d".repeat(64));
+  } finally {
+    await port.close();
+    await rm(root, { recursive: true });
+  }
+});
+
 it("never unlinks a stale or truncated journal left by a crashed owner", async () => {
   const root = await sandbox();
   try {
