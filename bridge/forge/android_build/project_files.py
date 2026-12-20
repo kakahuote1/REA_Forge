@@ -11,7 +11,7 @@ import stat
 import zipfile
 
 from common.hard_deny_policy import HardDenyPolicy
-from common.static_files import bounded_file, identity, read_json, sha256_file
+from common.static_files import bounded_file, identity, read_retained_json, sha256_file
 from common.paths import PRIVATE_ROOT
 
 WORK = PRIVATE_ROOT / "work" / "android-build"
@@ -112,10 +112,8 @@ def validate_apk(path: Path) -> None:
 
 
 def load_receipt(values: dict, kinds: set[str] | None = None) -> tuple[Path, dict]:
-    path = bounded_file(values["receipt_path"], 16 * 1024 * 1024)
-    if not path.is_relative_to(WORK.resolve(strict=True)) or sha256_file(path) != values["receipt_sha256"]:
-        raise ValueError("Android receipt changed or escaped retained work")
-    record = read_json(path, 16 * 1024 * 1024)
+    path, record = read_retained_json(values["receipt_path"], values["receipt_sha256"],
+                                      owner=WORK, label="Android receipt")
     if record.get("kind") not in (kinds or {"android-project", "android-dex", "android-signature"}):
         raise ValueError("receipt does not identify the required Android artifact")
     if "project" in record:

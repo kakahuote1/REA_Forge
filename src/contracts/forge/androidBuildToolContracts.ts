@@ -20,7 +20,7 @@ const descriptions = {
   forge_verify_apk:
     "Cryptographically verify an explicit APK with pinned apksigner. Reports verified, invalid or indeterminate with actual exit evidence and certificate/scheme observations; never treats parsed declarations alone as authenticity. Native inspect_apk_signature remains useful for scheme/lineage structure. No target execution, device or trust-store changes.",
   forge_read_android_result:
-    "Read a page of a retained project, an exact selected project file window, or artifact bytes using the returned receipt digest. Revalidates project/selected artifact identity. Artifact 0 is receipt JSON; following indices select declared APK/DEX/diff files, never private keystore/password bytes. Returns exact Base64 and UTF8 only when the selected byte window decodes without replacement. No engine rerun.",
+    "Page a retained project or read exact file or artifact bytes. Artifact 0 is receipt JSON; subsequent indices are declared outputs, never private keys. Historical by default. For forge_verify_apk only, check_current: {path, timeout_ms} also requires matching input, settings and reader without rerunning Java.",
 };
 const receipt = {
   receipt_path: "C:/work/android/receipt.json",

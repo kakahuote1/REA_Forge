@@ -21,7 +21,7 @@ const contract = <Name extends ForgePeOperation>(name: Name) =>
       forge_unpack_upx:
         "Require UPX -t success, then use fixed UPX -d to produce a fresh retained PE copy under the same selected deadline. Preserves original hashes and output identity; does not run the executable, emulate target instructions or unpack other protectors. Read output facts separately.",
       forge_read_pe_result:
-        "Verify a retained PE receipt/full-result identity, then page a selected facts/dependency facet or read exact bytes from artifact_index0(full JSON) or1+(derived outputs), up to64KiB. Readback does not re-analyze the original file or establish current source freshness.",
+        "Verify retained PE results and page a facet or read up to 64 KiB from artifact 0 (full JSON) or 1+ (derived files). Historical by default. For forge_inspect_pe only, check_current: {path} also requires matching input, settings and reader without a reparse.",
     }[name],
     inputSchema: peStaticInputs[name],
     outputSchema: evidenceResultOf(peStaticReportSchema),

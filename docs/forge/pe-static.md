@@ -42,7 +42,11 @@ Results retain receipt/full-JSON/output identities. Re-reading requires receipt
 path plus SHA-256. Artifact index zero reads exact full JSON bytes; subsequent
 indices select derived files. Windows are at most 64 KiB. Large inline facets
 are explicitly omitted with a retained-byte route, not silently truncated.
-Readback verifies retained bytes, not current freshness of the original file.
+By default, readback verifies retained bytes without needing the original file.
+For a new `forge_inspect_pe` receipt, add `check_current: {path}` to verify
+the original file, configured parser and reader before reusing the result.
+Changing the page or facet does not require a new parse. The request owner
+removes its input copy on exit; only the report and receipt are retained.
 
 G07 remains incomplete until its separately tracked DiE rule-evaluation and
 Unipacker emulation integrations are delivered in an appropriate execution

@@ -66,6 +66,7 @@ export const peStaticInputs = {
   forge_read_pe_result: z.strictObject({
     receipt_path: path,
     receipt_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+    check_current: z.strictObject({ path }).optional(),
     ...page,
     artifact_index: z.int().nonnegative().optional(),
     byte_offset: z.int().nonnegative().default(0),

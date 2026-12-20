@@ -11,6 +11,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.paths import PRIVATE_ROOT
+from common.retained_json import analysis_binding, check_current, request_scratch
+from common.static_files import read_retained_json
 from common.static_files import bounded_file, identity, pinned, read_json, read_operator_configuration, run_native, sha256_file, stage_input
 
 WORK = PRIVATE_ROOT / "work" / "pe-static"
@@ -63,7 +65,8 @@ def native(selected: dict, workspace: Path, values: dict, arguments: list[str], 
 
 
 def perform(operation: str, values: dict, selected: dict, workspace: Path) -> dict:
-    target, source = stage_input(selected, values["path"], workspace, leaf="input.exe", maximum=MAXIMUM)
+    staging = request_scratch(Path(sys.argv[1]), "pe_parser") if operation == "forge_inspect_pe" else workspace
+    target, source = stage_input(selected, values["path"], staging, leaf="input.exe", maximum=MAXIMUM)
     record = {"target": target, "artifacts": [], "source_execution": False, "network_used": False}
     if operation in {"forge_inspect_pe", "forge_resolve_pe_dependencies"}:
         module = parser(selected)
@@ -141,14 +144,22 @@ def delivery(document: dict, values: dict) -> dict:
 
 def execute(operation: str, values: dict) -> dict:
     if operation == "forge_read_pe_result":
-        receipt = bounded_file(values["receipt_path"], 65536)
-        if not receipt.is_relative_to(WORK.resolve(strict=True)) or sha256_file(receipt) != values["receipt_sha256"]:
-            raise ValueError("PE receipt identity or owner mismatch")
-        retained = read_json(receipt, 65536)
-        full = bounded_file(retained["full_result"]["path"], 16 * 1024 * 1024)
-        if full.parent != receipt.parent or sha256_file(full) != retained["full_result"]["sha256"]:
-            raise ValueError("retained PE result identity or owner mismatch")
-        document = read_json(full)
+        receipt, retained = read_retained_json(values["receipt_path"], values["receipt_sha256"],
+                                               owner=WORK, label="PE receipt", maximum=65536)
+        result_ref = retained.get("full_result")
+        if (retained.get("kind") != "pe-static" or not isinstance(result_ref, dict)
+                or not isinstance(result_ref.get("path"), str) or not isinstance(retained.get("target"), dict)
+                or not isinstance(retained.get("artifacts"), list)):
+            raise ValueError("invalid PE receipt")
+        _, document = read_retained_json(result_ref["path"], result_ref.get("sha256"),
+                                         owner=receipt.parent, direct=True, label="PE result")
+        if document.get("target") != retained["target"] or document.get("artifacts") != retained["artifacts"]:
+            raise ValueError("PE result does not match its receipt")
+        if "check_current" in values:
+            if document.get("operation") != "forge_inspect_pe":
+                raise ValueError("historical only: current checks require PE inspection")
+            check_current(retained, "forge_inspect_pe", read_operator_configuration().get("pe_parser"),
+                          values["check_current"], {})
     else:
         selected = read_operator_configuration()[FAMILIES[operation]]
         workspace = WORK / secrets.token_hex(16)
@@ -161,16 +172,26 @@ def execute(operation: str, values: dict) -> dict:
         full = workspace / "full-result.json"
         full.write_bytes(data)
         retained = {"kind": "pe-static", "target": document["target"], "full_result": identity(full), "artifacts": document["artifacts"]}
+        if operation == "forge_inspect_pe":
+            retained["analysis_binding"] = analysis_binding(operation, selected, {})
         receipt = workspace / "receipt.json"
         receipt.write_text(json.dumps(retained), encoding="utf-8")
-    result = {**delivery(document, values), "receipt_path": str(receipt), "receipt_sha256": sha256_file(receipt), "full_result": retained["full_result"], "artifacts": retained["artifacts"], "historical_readback": operation == "forge_read_pe_result"}
+    historical = operation == "forge_read_pe_result"
+    digest = values["receipt_sha256"] if historical else sha256_file(receipt)
+    result = {**delivery(document, values), "receipt_path": str(receipt), "receipt_sha256": digest,
+              "full_result": retained["full_result"], "artifacts": retained["artifacts"], "historical_readback": historical}
+    if historical and "check_current" in values:
+        result["current_input_match"] = True
     if values.get("artifact_index") is not None:
         artifacts = [retained["full_result"], *retained["artifacts"]]
         index = values["artifact_index"]
         if not 0 <= index < len(artifacts):
             raise ValueError("PE artifact index is outside retained result")
         item = artifacts[index]
-        path = bounded_file(item["path"], MAXIMUM)
+        try:
+            path = bounded_file(item["path"], MAXIMUM)
+        except (FileNotFoundError, NotADirectoryError) as cause:
+            raise ValueError("retained PE artifact missing") from cause
         if path.parent != receipt.parent or sha256_file(path) != item["sha256"]:
             raise ValueError("PE artifact changed or escaped retained work")
         offset, count = values.get("byte_offset", 0), values.get("byte_count", 4096)

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sys
 
-from common.paths import CONFIG_PATH, PRIVATE_ROOT
+from common.retained_json import request_scratch
 
 from common.static_files import bounded_file, identity, pinned, sha256_file, stage_input
 from android_build.project_files import load_receipt, validate_apk
@@ -26,21 +26,8 @@ def verification(path: Path, selected: dict, workspace: Path, values: dict) -> d
             "stdout": identity(stdout), "stderr": identity(stderr), **timing}
 
 
-def verification_input_root(request: Path) -> Path:
-    # OwnedStaticHelper releases this private directory only after all children
-    # have stopped. Retain the verification logs and receipt, not the APK.
-    owner = request.parent
-    if (request.name != "request.json" or owner.parent != PRIVATE_ROOT / "tmp"
-            or not owner.name.startswith("forge-apk_signing-request-")
-            or CONFIG_PATH != owner / "configuration.json"
-            or request.resolve(strict=True) != request or not request.is_file()
-            or CONFIG_PATH.resolve(strict=True) != CONFIG_PATH or not CONFIG_PATH.is_file()):
-        raise ValueError("APK verification requires its own private request directory")
-    return owner
-
-
 def verify(values: dict, selected: dict, workspace: Path) -> dict:
-    scratch = verification_input_root(Path(sys.argv[1]))
+    scratch = request_scratch(Path(sys.argv[1]), "apk_signing")
     target, source = stage_input(selected, values["path"], scratch, leaf="input.apk", maximum=256 * 1024 * 1024)
     target["kind"] = "file"
     validate_apk(source)

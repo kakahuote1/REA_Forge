@@ -20,6 +20,12 @@
 历史回执用 `receipt_path` 与 `receipt_sha256` 成对定位。分页读出所需行，
 注明来源和未覆盖部分。把观察、推断和未知分开；反编译文本不是原始源码。
 
+仅当回读工具的契约列出 `check_current` 时，才可用它核对当前文件。
+PE 静态检查传 `{path}`，APK 验签传 `{path, timeout_ms}`，超时值沿用原请求。
+成功时 `historical_readback` 和 `current_input_match` 都为真：原文件与分析条件匹配，
+没有重新分析。旧回执、配置或文件变化不能证明当前状态，需要时重新查询原件。
+会话内的证据 ID 失效后，应重新获取父证据；不要重复提交已失效的 ID。
+
 | 问题 | 第一次读取 | 下一步与限制 |
 | --- | --- | --- |
 | PE 是什么架构、依赖什么？ | `forge_inspect_pe` 的 `value.machine` | 用原回执调用 `forge_read_pe_result`，选择 `facet: "imports"`，看 `rows[].value.dll`。仅说明声明的导入；`is_pe: false` 时停止 PE 分析 |

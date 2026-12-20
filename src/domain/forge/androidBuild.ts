@@ -118,6 +118,7 @@ export const androidBuildInputs = {
   forge_read_android_result: z
     .strictObject({
       ...reference,
+      check_current: z.strictObject({ path, ...native }).optional(),
       offset: z.int().min(0).default(0),
       limit: z.int().min(1).max(100).default(50),
       query: z.string().max(512).default(""),

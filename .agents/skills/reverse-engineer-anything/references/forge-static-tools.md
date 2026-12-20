@@ -10,6 +10,12 @@ private configuration selects engine pins, allowed roots and data ownership.
 Readiness checks only configuration and file presence; the call performs the
 existing engine verification. A missing family does not disable its peers.
 
+Read receipts as historical evidence. If asked about the current file and
+the read tool advertises `check_current`, pass the original `{path}` for PE
+inspection or `{path, timeout_ms}` for APK verification. Require
+`current_input_match: true`. On drift, an older receipt or an expired
+Evidence ID, obtain a fresh result only if needed. Do not retry a stale ID.
+
 | Task                                                              | Tool family                                                                                                      | Workflow                                                                                                                  |
 | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Understand a binary format                                        | `forge_list_binary_assets`, `forge_inspect_binary_structure`, `forge_read_binary_template_rows`                  | Select an approved template; inspect fields/ranges and page the retained export                                           |

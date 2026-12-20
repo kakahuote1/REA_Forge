@@ -9,7 +9,8 @@ import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from common.static_files import bounded_file, identity, read_json, read_operator_configuration, sha256_file
+from common.static_files import bounded_file, read_json, read_operator_configuration, sha256_file
+from common.retained_json import analysis_binding, check_current
 from android_build.project_files import WORK, load_receipt, relative
 from android_build.project_ops import build, prepare
 from android_build.dex_ops import assemble, disassemble
@@ -26,7 +27,10 @@ OPERATIONS = {
 
 
 def bytes_window(file: dict, values: dict) -> dict:
-    path = bounded_file(file["path"], 256 * 1024 * 1024)
+    try:
+        path = bounded_file(file["path"], 256 * 1024 * 1024)
+    except (FileNotFoundError, NotADirectoryError) as cause:
+        raise ValueError("retained Android artifact missing") from cause
     if sha256_file(path) != file["sha256"]:
         raise ValueError("retained Android artifact identity changed")
     offset, count = values.get("byte_offset", 0), values.get("byte_count", 4096)
@@ -46,8 +50,8 @@ def bytes_window(file: dict, values: dict) -> dict:
             "has_more": offset + len(data) < file["size_bytes"]}
 
 
-def page(receipt: Path, record: dict, values: dict) -> dict:
-    result = {key: value for key, value in record.items() if key not in {"target", "project", "parameters"}}
+def page(receipt: Path, record: dict, values: dict, digest: str) -> dict:
+    result = {key: value for key, value in record.items() if key not in {"target", "project", "parameters", "analysis_binding"}}
     if "project" in record:
         project = record["project"]
         result["project"] = {key: value for key, value in project.items() if key not in {"files", "directories"}}
@@ -66,7 +70,8 @@ def page(receipt: Path, record: dict, values: dict) -> dict:
     elif values.get("relative_path") is not None:
         raise ValueError("this Android result has no source project")
     if values.get("artifact_index") is not None:
-        artifacts = [identity(receipt), *record.get("artifacts", [])]
+        manifest = {"path": str(receipt), "sha256": digest, "size_bytes": receipt.stat().st_size}
+        artifacts = [manifest, *record.get("artifacts", [])]
         index = values["artifact_index"]
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(artifacts):
             raise ValueError("artifact index is outside the retained Android result")
@@ -74,13 +79,19 @@ def page(receipt: Path, record: dict, values: dict) -> dict:
         if Path(selected["path"]).parent != receipt.parent:
             raise ValueError("Android artifact escaped its receipt workspace")
         result["bytes"] = {"artifact_index": index, **bytes_window(selected, values)}
-    result.update(receipt_path=str(receipt), receipt_sha256=sha256_file(receipt))
+    result.update(receipt_path=str(receipt), receipt_sha256=digest)
     return result
 
 
 def execute(operation: str, arguments: dict) -> dict:
     if operation == "forge_read_android_result":
         receipt, record = load_receipt(arguments)
+        if "check_current" in arguments:
+            if record.get("kind") != "android-signature" or record.get("action") != "verify":
+                raise ValueError("historical only: current checks require APK verification")
+            current = arguments["check_current"]
+            check_current(record, "forge_verify_apk", read_operator_configuration().get("apk_signing"),
+                          current, {"timeout_ms": current.get("timeout_ms", 45000)})
     else:
         family, function = OPERATIONS[operation]
         selected = read_operator_configuration()[family]
@@ -88,13 +99,20 @@ def execute(operation: str, arguments: dict) -> dict:
         workspace.mkdir(parents=True, exist_ok=False)
         record = function(dict(arguments), selected, workspace)
         record["parameters"] = arguments
+        if operation == "forge_verify_apk":
+            record["analysis_binding"] = analysis_binding(operation, selected, {"timeout_ms": arguments.get("timeout_ms", 45000)})
         receipt = workspace / "receipt.json"
         encoded = json.dumps(record, ensure_ascii=True, allow_nan=False).encode("utf-8")
         if len(encoded) > 16 * 1024 * 1024:
             raise ValueError("Android result exceeds its retained manifest bound")
         with receipt.open("xb") as output:
             output.write(encoded)
-    return {"operation": operation, "target": record["target"], "result": {**page(receipt, record, arguments), "historical_readback": operation == "forge_read_android_result"},
+    historical = operation == "forge_read_android_result"
+    digest = arguments["receipt_sha256"] if historical else sha256_file(receipt)
+    result = {**page(receipt, record, arguments, digest), "historical_readback": historical}
+    if historical and "check_current" in arguments:
+        result["current_input_match"] = True
+    return {"operation": operation, "target": record["target"], "result": result,
             "workspace": str(receipt.parent), "sample_execution": False, "network_used": False}
 
 

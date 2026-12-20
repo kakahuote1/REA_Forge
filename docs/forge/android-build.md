@@ -25,6 +25,12 @@ families declare a version and hash-pinned `java` plus `apktool`,
 disable decoding or DEX analysis. The static helper and data root use the same
 explicit configuration as other Forge capabilities.
 
+For a new `forge_verify_apk` receipt, `forge_read_android_result` accepts
+`check_current: {path, timeout_ms}`. Supply the original verification timeout
+(default 45000). A match checks the input, settings, pinned Java and apksigner,
+and reader identity. It does not repeat signature verification or establish
+current certificate trust. Omit this option for historical evidence.
+
 Results retain a receipt path and SHA-256, project file identities, native
 output identities, diffs, and derived artifact identities. Supply both receipt
 fields to subsequent operations. Changing a borrowed project externally

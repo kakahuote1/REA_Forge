@@ -74,11 +74,28 @@ def read_operator_configuration() -> dict:
     return _read_json(selected, 65536)
 
 
-def _read_json(selected: Path, maximum: int) -> dict:
+def read_retained_json(raw: str, digest: str, *, owner: Path, label: str,
+                       maximum: int = MAX_RESULT, direct: bool = False) -> tuple[Path, dict]:
+    """Validate the exact bytes parsed, including for pre-existing receipts."""
+    if not isinstance(digest, str) or len(digest) != 64:
+        raise ValueError(f"{label} requires a SHA-256 digest")
+    try:
+        selected = bounded_file(raw, maximum)
+        root = owner.resolve(strict=True)
+        if not selected.is_relative_to(root) or (direct and selected.parent != root):
+            raise ValueError(f"{label} owner mismatch")
+        return selected, _read_json(selected, maximum, digest, label)
+    except (FileNotFoundError, NotADirectoryError) as cause:
+        raise ValueError(f"{label} missing; the retained result is no longer available") from cause
+
+
+def _read_json(selected: Path, maximum: int, expected: str | None = None, label: str = "JSON") -> dict:
     with selected.open("rb") as stream:
         data = stream.read(maximum + 1)
     if len(data) > maximum:
         raise ValueError("JSON file grew beyond its bound")
+    if expected is not None and hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(f"{label} changed: SHA-256 mismatch")
     try:
         value = json.loads(data, object_pairs_hook=json_object, parse_constant=reject_nonfinite)
     except RecursionError as cause:
