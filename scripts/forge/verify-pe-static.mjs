@@ -130,9 +130,14 @@ try {
   const call = async (name, input) => {
     const response = await raw(name, input);
     assert.notEqual(response.isError, true, JSON.stringify(response));
-    return parseEvidence(
+    const observed = parseEvidence(
       JSON.parse(response.content.find((part) => part.type === "text").text),
     ).normalized_result;
+    if (FORGE_PE_OPERATIONS.includes(name) && name !== "forge_read_pe_result") {
+      const files = await readdir(observed.workspace);
+      assert.ok(!files.includes("input.exe") && !files.includes("input.exe.manifest"));
+    }
+    return observed;
   };
   const reject = async (name, input) => {
     const response = await raw(name, input);
@@ -210,6 +215,7 @@ try {
       max_nodes: 4,
     });
     assert.equal(value.result.metadata.mode, "static_candidate_only");
+    assert.equal(value.result.rows[0].value.path, value.target.path);
     assert.ok(value.result.rows.length);
     assert.equal(value.result.metadata.api_set_snapshot.available, true);
     assert.equal(value.result.metadata.known_dll_snapshot.available, true);
@@ -246,7 +252,12 @@ try {
     assert.equal(value.result.artifacts.length, 1);
     const item = value.result.artifacts[0];
     assert.equal(sha(await readFile(item.path)), item.sha256);
+    const window = await call("forge_read_pe_result", {
+      ...ref(value), artifact_index: 1, byte_count: 2,
+    });
+    assert.equal(window.result.bytes.base64, "TVo=");
     const observed = await call("forge_inspect_pe", { path: item.path });
+    assert.equal(observed.target.sha256, item.sha256);
     assert.equal(observed.result.value.is_pe, true);
     assert.deepEqual(observed.result.value.headers, facts.result.value.headers);
     return value;

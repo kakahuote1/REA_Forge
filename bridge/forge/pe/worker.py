@@ -45,8 +45,8 @@ def dependencies(selected: dict, values: dict, source: Path, target: dict, works
     sidecar = origin.with_name(origin.name + ".manifest")
     paired = None
     if sidecar.exists():
-        paired, copied = stage_input(selected, str(sidecar), workspace, leaf=source.name + ".manifest", maximum=1024 * 1024)
-    value = resolve_dependencies(source, roots, source_directory=origin.parent, max_depth=values.get("max_depth", 2), max_nodes=values.get("max_nodes", 48))
+        paired, _ = stage_input(selected, str(sidecar), workspace, leaf=source.name + ".manifest", maximum=1024 * 1024)
+    value = resolve_dependencies(source, roots, original=origin, max_depth=values.get("max_depth", 2), max_nodes=values.get("max_nodes", 48))
     value["limits"]["max_depth"] = values.get("max_depth", 2)
     value["limits"]["max_nodes"] = values.get("max_nodes", 48)
     value["paired_manifest_source"] = paired
@@ -65,7 +65,7 @@ def native(selected: dict, workspace: Path, values: dict, arguments: list[str], 
 
 
 def perform(operation: str, values: dict, selected: dict, workspace: Path) -> dict:
-    staging = request_scratch(Path(sys.argv[1]), "pe_parser") if operation == "forge_inspect_pe" else workspace
+    staging = request_scratch(Path(sys.argv[1]), FAMILIES[operation])
     target, source = stage_input(selected, values["path"], staging, leaf="input.exe", maximum=MAXIMUM)
     record = {"target": target, "artifacts": [], "source_execution": False, "network_used": False}
     if operation in {"forge_inspect_pe", "forge_resolve_pe_dependencies"}:
@@ -78,7 +78,7 @@ def perform(operation: str, values: dict, selected: dict, workspace: Path) -> di
         if operation == "forge_resolve_pe_dependencies":
             if facts["is_pe"] is not True:
                 raise ValueError("dependency resolution requires a parsed PE")
-            record["dependencies"] = dependencies(selected, values, source, target, workspace)
+            record["dependencies"] = dependencies(selected, values, source, target, staging)
     else:
         out, diagnostic, timing = native(selected, workspace, values, ["-t", str(source)], "test")
         verified = timing["exit_code"] == 0

@@ -120,7 +120,7 @@ def known_dll_snapshot() -> tuple[dict[str, str], dict[str, Any]]:
         return {}, {"available": False, "reason": type(error).__name__}
 
 
-def _manifest_snapshot(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def _manifest_snapshot(path: Path, *, original: Path | None = None) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     documents: list[dict[str, Any]] = []
     payloads: list[tuple[str, bytes, str]] = []
     try:
@@ -145,7 +145,7 @@ def _manifest_snapshot(path: Path) -> tuple[list[dict[str, Any]], list[dict[str,
     sidecar = path.with_name(path.name + ".manifest")
     if sidecar.is_file() and not sidecar.is_symlink() and sidecar.stat().st_size <= 1024 * 1024:
         try:
-            payloads.append(("sidecar", sidecar.read_bytes(), str(sidecar)))
+            payloads.append(("sidecar", sidecar.read_bytes(), str(original or path) + ".manifest"))
         except OSError:
             pass
     identities: list[dict[str, str]] = []
@@ -242,15 +242,18 @@ def _regular_candidate(path: Path) -> bool:
         return False
 
 
-def resolve_dependencies(source: Path, dependency_roots: list[Path], *, source_directory: Path | None = None, max_depth: int = 2, max_nodes: int = 48) -> dict[str, Any]:
+def resolve_dependencies(source: Path, dependency_roots: list[Path], *, original: Path | None = None, max_depth: int = 2, max_nodes: int = 48) -> dict[str, Any]:
     """Build a bounded static candidate closure for one copied PE file."""
     api_set, api_metadata = api_set_snapshot()
     known_dlls, known_metadata = known_dll_snapshot()
-    roots = [source_directory or source.parent, *dependency_roots]
-    source_manifest_documents, source_manifest_identities = _manifest_snapshot(source)
+    # Resolve siblings and track graph identity by the admitted path. Only
+    # the parser and the manifest reader should see the staged input.
+    origin = original or source
+    roots = [origin.parent, *dependency_roots]
+    source_manifest_documents, source_manifest_identities = _manifest_snapshot(source, original=origin)
     source_sxs_candidates = _sxs_candidates(source_manifest_identities)
     source_sxs_roots = [Path(item["directory_path"]) for item in source_sxs_candidates]
-    queue: deque[tuple[Path, int]] = deque([(source, 0)])
+    queue: deque[tuple[Path, int]] = deque([(origin, 0)])
     seen: set[Path] = set()
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
@@ -260,11 +263,12 @@ def resolve_dependencies(source: Path, dependency_roots: list[Path], *, source_d
     depth_limit_reached = False
     while queue and len(nodes) < max_nodes and not edge_limit_reached:
         path, depth = queue.popleft()
-        canonical = path.resolve(strict=False)
+        canonical = origin if depth == 0 else path.resolve(strict=False)
         if canonical in seen:
             continue
         seen.add(canonical)
-        node = _node(canonical)
+        node = _node(source if depth == 0 else canonical)
+        node["path"] = str(canonical)
         node["depth"] = depth
         nodes.append(node)
         if "parse_error" in node:

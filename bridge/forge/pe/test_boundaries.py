@@ -44,6 +44,29 @@ class PeBoundaries(unittest.TestCase):
         self.assertEqual(identities, [])
         self.assertEqual(documents[0]["parse_error"], "xml_parse_error")
 
+    def test_graph_reads_the_copy_but_identifies_the_original_and_its_sidecar(self):
+        staging = self.root / "staging"
+        staging.mkdir()
+        selected = self.root / "fixture.dll"
+        copy = staging / "input.exe"
+        copy.write_bytes(b"inert")
+        selected.write_bytes(copy.read_bytes())
+        (staging / "input.exe.manifest").write_bytes(b"<assembly/>")
+        node = {"path": str(copy), "imports": [{"dll": "fixture.dll"}], "forwarders": ["fixture.func"]}
+        with patch("pe.dependencies.api_set_snapshot", return_value=({}, {})), \
+             patch("pe.dependencies.known_dll_snapshot", return_value=({}, {})), \
+             patch("pe.dependencies._node", return_value=node) as read:
+            result = resolve_dependencies(copy, [], original=selected, max_depth=1)
+        read.assert_called_once_with(copy)
+        self.assertEqual(result["nodes"][0]["path"], str(selected))
+        self.assertEqual(result["source_manifest_documents"][0]["path"], str(selected) + ".manifest")
+        self.assertEqual(len(result["previously_examined_edges"]), 2)
+        for edge in result["edges"]:
+            self.assertEqual(edge["from_path"], str(selected))
+            self.assertEqual(edge["selected_path"], str(selected))
+            self.assertEqual(edge["candidate_paths"][0], str(selected))
+        self.assertNotIn(str(staging), repr(result).replace("\\\\", "\\"))
+
     def test_depth_boundary_is_not_exhaustive_or_a_cycle_claim(self):
         source = self.root / "fixture.exe"
         source.write_bytes(b"owned fixture")

@@ -45,8 +45,11 @@ are explicitly omitted with a retained-byte route, not silently truncated.
 By default, readback verifies retained bytes without needing the original file.
 For a new `forge_inspect_pe` receipt, add `check_current: {path}` to verify
 the original file, configured parser and reader before reusing the result.
-Changing the page or facet does not require a new parse. The request owner
-removes its input copy on exit; only the report and receipt are retained.
+Changing the page or facet does not require a new parse. Every PE request
+stages the input and any paired manifest in its own temporary directory.
+The dependency graph names the original file and resolves its siblings
+there, never in the staging directory. Cleanup retains the report, receipt,
+native diagnostic files and any requested derived output, not the input copies.
 
 G07 remains incomplete until its separately tracked DiE rule-evaluation and
 Unipacker emulation integrations are delivered in an appropriate execution
