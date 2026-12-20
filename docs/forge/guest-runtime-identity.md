@@ -26,6 +26,10 @@ identity. Every use observes it again. PID reuse, a different creation time,
 machine change, closed case and late observation after owner close refuse the
 operation. Case IDs and claimed identities in a request do not create authority.
 Closing the owner does not stop the borrowed bridge or its other sessions.
+A status check or a new case can be the first observation of a changed bridge.
+That observation revokes earlier cases even if the old process identity later
+returns. A failed identity check also retires the affected generation. Caller
+cancellation alone does not imply a replacement.
 
 The configured VMX is a selected deployment association, not proof that the
 endpoint is cryptographically attached to that hypervisor VM. Bridge creation
@@ -74,6 +78,9 @@ generation from the same directory, data and SD card identities. Compare the
 machine UUID independently on every case read. A stale marker, replaced disk
 or descriptor pointing at an unregistered writable disk cannot prove continuity.
 An older case using only descriptor identity must be reopened.
+Opening a case after a disk or machine change invalidates earlier cases for
+that index, including pending opens. Late responses from a previous generation
+cannot replace the new identity. Other instance indices remain independent.
 
 ### Replay the private identity evidence
 

@@ -51,6 +51,49 @@ it("invalidates a case when the same disks appear under a different machine UUID
   await owner.close();
 });
 
+it.each([
+  { physicalGeneration: "d".repeat(64) },
+  { machineUuid: "{20160302-aaaa-aaaa-31e2-000000000003}" },
+])("revokes previous and pending cases for only the replaced instance: %j", async (change) => {
+  const { port, owner } = fixture();
+  const inspect = vi.mocked(port.inspect);
+  inspect.mockImplementation(async index => ({ ...observed, index }));
+  const old = await owner.openCase(2);
+  const other = await owner.openCase(4);
+  let settle!: (value: LdPlayerInstanceObservation) => void;
+  inspect.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+  const pending = owner.openCase(2);
+  inspect.mockResolvedValueOnce({ ...observed, ...change });
+  const fresh = await owner.openCase(2);
+  settle(observed);
+  await expect(pending).rejects.toThrow("invalidated");
+  await expect(owner.requireCase(old.binding.caseId)).rejects.toThrow("unknown or closed");
+  expect(inspect).toHaveBeenCalledTimes(4);
+  inspect.mockResolvedValueOnce({ ...observed, ...change });
+  expect((await owner.requireCase(fresh.binding.caseId)).binding).toBe(fresh.binding);
+  expect((await owner.requireCase(other.binding.caseId)).binding).toBe(other.binding);
+  expect(port.close).not.toHaveBeenCalled();
+  await owner.close();
+});
+
+it("discards a late failure but retires the current case on a fresh transport failure", async () => {
+  const { port, owner } = fixture();
+  const inspect = vi.mocked(port.inspect);
+  const old = await owner.openCase(2);
+  let fail!: (cause: Error) => void;
+  inspect.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  const pending = owner.requireCase(old.binding.caseId);
+  inspect.mockResolvedValue({ ...observed, physicalGeneration: "e".repeat(64) });
+  const fresh = await owner.openCase(2);
+  fail(new Error("late failure"));
+  await expect(pending).rejects.toThrow("late failure");
+  expect((await owner.requireCase(fresh.binding.caseId)).binding).toBe(fresh.binding);
+  inspect.mockRejectedValueOnce(new Error("identity lost"));
+  await expect(owner.openCase(2)).rejects.toThrow("identity lost");
+  await expect(owner.requireCase(fresh.binding.caseId)).rejects.toThrow("unknown or closed");
+  await owner.close();
+});
+
 it("never reactivates an old case after a mismatched observation", async () => {
   const { port, owner } = fixture();
   const { binding } = await owner.openCase(2);

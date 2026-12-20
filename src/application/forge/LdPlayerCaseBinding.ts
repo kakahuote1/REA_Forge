@@ -18,7 +18,8 @@ export interface LdPlayerCase {
 /** An instance case is not a lease to signal a PID or assume an Android boot generation. */
 export class LdPlayerCaseBinding {
   readonly #cases = new Map<string, LdPlayerCase>();
-  readonly #opening = new Set<{ index: number }>();
+  // One epoch per observed index, never a retained case ID or a process lease.
+  readonly #epochs = new Map<number, { identity?: InstanceIdentity }>();
   #closed = false;
   constructor(private readonly transport: LdPlayerObservationPort) {}
 
@@ -30,28 +31,14 @@ export class LdPlayerCaseBinding {
     observation: LdPlayerInstanceObservation;
   }> {
     this.#active(signal);
-    if (!Number.isSafeInteger(index) || index <= 0)
+    if (!Number.isSafeInteger(index) || index <= 0 || index > 9999)
       throw unavailable(
         "Select one existing nonzero LDPlayer instance; instance0 is not in scope",
       );
-    const pending = { index };
-    this.#opening.add(pending);
-    let observation: LdPlayerInstanceObservation;
-    try {
-      observation = await this.transport.inspect(index, signal);
-      this.#active(signal);
-      if (!this.#opening.has(pending))
-        throw unavailable("Instance invalidated during observation");
-    } finally {
-      this.#opening.delete(pending);
-    }
-    if (
-      observation.index !== index ||
-      !/^[a-f0-9]{64}$/u.test(observation.physicalGeneration)
-    )
-      throw unavailable(
-        "Transport did not establish the exact instance's physical identity",
-      );
+    const { observation, epoch } = await this.#inspect(index, signal);
+    this.#active(signal);
+    if (this.#epochs.get(index) !== epoch)
+      throw unavailable("Instance invalidated during observation");
     const binding = Object.freeze({
       caseId: randomUUID(),
       instanceIndex: index,
@@ -73,38 +60,62 @@ export class LdPlayerCaseBinding {
     const binding = this.#cases.get(caseId);
     if (!binding)
       throw unavailable("The LDPlayer case is unknown or closed in this owner");
-    const observation = await this.transport.inspect(
-      binding.instanceIndex,
-      signal,
-    );
+    const { observation } = await this.#inspect(binding.instanceIndex, signal);
     this.#active(signal);
-    if (this.#cases.get(caseId) !== binding)
-      throw unavailable("The LDPlayer case closed during observation");
-    if (
-      observation.index !== binding.instanceIndex ||
-      observation.physicalGeneration !== binding.physicalGeneration ||
-      observation.machineUuid !== binding.machineUuid
-    ) {
-      this.invalidateInstance(binding.instanceIndex);
+    if (!sameInstance(binding, observation)) {
       throw unavailable(
         "LDPlayer instance was replaced; old case authority is invalid",
       );
     }
+    if (this.#cases.get(caseId) !== binding)
+      throw unavailable("The LDPlayer case closed during observation");
     return { binding, observation };
+  }
+
+  async #inspect(index: number, signal?: AbortSignal) {
+    let epoch = this.#epochs.get(index);
+    if (!epoch) {
+      epoch = {};
+      this.#epochs.set(index, epoch);
+    }
+    try {
+      const observed = await this.transport.inspect(index, signal);
+      if (observed.index !== index || !/^[a-f0-9]{64}$/u.test(observed.physicalGeneration))
+        throw unavailable(
+          "Cannot verify the exact instance; it may have been replaced",
+        );
+      this.#active(signal);
+      if (this.#epochs.get(index) !== epoch)
+        throw unavailable("Instance invalidated during observation");
+      if (epoch.identity && !sameInstance(epoch.identity, observed)) {
+        this.invalidateInstance(index);
+        epoch = {};
+        this.#epochs.set(index, epoch);
+      }
+      epoch.identity ??= {
+          instanceIndex: index,
+          physicalGeneration: observed.physicalGeneration,
+          machineUuid: observed.machineUuid,
+        };
+      return { observation: observed, epoch };
+    } catch (cause) {
+      if (!signal?.aborted && this.#epochs.get(index) === epoch)
+        this.invalidateInstance(index);
+      throw cause;
+    }
   }
 
   closeCase(caseId: string): void {
     this.#cases.delete(caseId);
   }
   invalidateInstance(index: number): void {
-    for (const pending of this.#opening)
-      if (pending.index === index) this.#opening.delete(pending);
+    this.#epochs.delete(index);
     for (const [key, value] of this.#cases)
       if (value.instanceIndex === index) this.#cases.delete(key);
   }
   async close(): Promise<void> {
     this.#closed = true;
-    this.#opening.clear();
+    this.#epochs.clear();
     this.#cases.clear();
     await this.transport.close();
   }
@@ -116,6 +127,12 @@ export class LdPlayerCaseBinding {
     if (this.#closed) throw unavailable("The LDPlayer case owner is closed");
   }
 }
+type InstanceIdentity = Omit<LdPlayerCase, "caseId">;
+const sameInstance = (binding: InstanceIdentity, seen: LdPlayerInstanceObservation) =>
+  seen.index === binding.instanceIndex &&
+  seen.physicalGeneration === binding.physicalGeneration &&
+  seen.machineUuid === binding.machineUuid;
+
 const unavailable = (message: string) =>
   new AnalysisCapabilityUnavailableError(
     "forge-ldplayer",

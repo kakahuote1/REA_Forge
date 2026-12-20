@@ -135,6 +135,52 @@ it("revokes pending observations without closing a borrowed service", async () =
   expect(port.close).toHaveBeenCalledTimes(1);
 });
 
+it.each(["open", "inspect"])("revokes old and late cases at a new %s observation", async (mode) => {
+  const { port, binding } = fixture();
+  const first = await binding.openCase();
+  let settle!: (value: GuestRuntimeObservation) => void;
+  port.inspect.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+  const late = binding.openCase();
+  const replacement = { ...observation, bridgeProcessId: 99 };
+  port.inspect.mockResolvedValueOnce(replacement);
+  const fresh = mode === "open" ? await binding.openCase() : await binding.inspect();
+  settle(observation);
+  await expect(late).rejects.toThrow("invalidated");
+  await expect(binding.requireCase(first.caseId)).rejects.toThrow("unknown or closed");
+  expect(port.inspect).toHaveBeenCalledTimes(3);
+  if ("caseId" in fresh) {
+    port.inspect.mockResolvedValueOnce(replacement);
+    expect(await binding.requireCase(fresh.caseId)).toBe(fresh);
+  }
+  expect(port.close).not.toHaveBeenCalled();
+  await binding.close();
+});
+
+it("does not contact a borrowed guest for a pre-cancelled observation", async () => {
+  const { binding, port } = fixture();
+  await expect(binding.inspect(AbortSignal.abort("left"))).rejects.toMatchObject({
+    _tag: "AnalysisCancelledError", cause: "left",
+  });
+  expect(port.inspect).not.toHaveBeenCalled();
+  await binding.close();
+});
+
+it("retires cases after loss of identity but ignores faults from the previous generation", async () => {
+  const { port, binding } = fixture();
+  const old = await binding.openCase();
+  let fail!: (cause: Error) => void;
+  port.inspect.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  const stale = binding.inspect();
+  port.inspect.mockRejectedValueOnce(new Error("identity lost"));
+  await expect(binding.inspect()).rejects.toThrow("identity lost");
+  await expect(binding.requireCase(old.caseId)).rejects.toThrow("unknown or closed");
+  const fresh = await binding.openCase();
+  fail(new Error("late failure"));
+  await expect(stale).rejects.toThrow("late failure");
+  expect(await binding.requireCase(fresh.caseId)).toBe(fresh);
+  await binding.close();
+});
+
 it("does not restore revoked authority when old identity reappears", async () => {
   const { port, binding } = fixture();
   const { caseId } = await binding.openCase();

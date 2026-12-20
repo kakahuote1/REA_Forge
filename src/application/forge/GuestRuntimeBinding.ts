@@ -24,6 +24,7 @@ export interface GuestCaseBinding {
 export class GuestRuntimeBinding {
   readonly #cases = new Map<string, GuestCaseBinding>();
   #generation = Symbol();
+  #current: GuestRuntimeIdentity | undefined;
   #closed = false;
   constructor(
     readonly guestId: string,
@@ -31,25 +32,47 @@ export class GuestRuntimeBinding {
   ) {}
 
   async inspect(signal?: AbortSignal): Promise<GuestRuntimeIdentity> {
+    return (await this.#observe(signal)).runtime;
+  }
+
+  async #observe(signal?: AbortSignal) {
     if (this.#closed) throw unavailable("Runtime binding is closed");
-    const observed = await this.transport.inspect(signal);
+    if (signal?.aborted)
+      throw new AnalysisCancelledError("guest_case_binding", {
+        cause: signal.reason,
+      });
+    const generation = this.#generation;
+    let runtime: GuestRuntimeIdentity;
+    try {
+      runtime = identity(this.guestId, await this.transport.inspect(signal));
+    } catch (cause) {
+      if (generation === this.#generation && !signal?.aborted)
+        this.invalidateCases();
+      throw cause;
+    }
     if (signal?.aborted)
       throw new AnalysisCancelledError("guest_case_binding", {
         cause: signal.reason,
       });
     if (this.#closed)
       throw unavailable("Runtime binding closed during observation");
-    return identity(this.guestId, observed);
+    if (generation !== this.#generation)
+      throw unavailable("Guest identity was invalidated during observation");
+    // A fresh open or a status observation can be the first witness of a
+    // cutover. Retire all older cases before publishing the replacement.
+    if (this.#current && !sameRuntime(this.#current, runtime))
+      this.invalidateCases();
+    this.#current = Object.freeze(runtime);
+    return { runtime: this.#current, generation: this.#generation };
   }
 
   async openCase(signal?: AbortSignal): Promise<GuestCaseBinding> {
-    const generation = this.#generation;
-    const runtime = await this.inspect(signal);
+    const { runtime, generation } = await this.#observe(signal);
     if (generation !== this.#generation || this.#closed)
       throw unavailable("Guest identity was invalidated during observation");
     const binding = Object.freeze({
       caseId: randomUUID(),
-      runtime: Object.freeze(runtime),
+      runtime,
     });
     this.#cases.set(binding.caseId, binding);
     return binding;
@@ -62,15 +85,14 @@ export class GuestRuntimeBinding {
     const selected = this.#cases.get(caseId);
     if (selected === undefined)
       throw unavailable("The case is unknown or closed in this runtime owner");
-    const current = await this.inspect(signal);
-    if (this.#cases.get(caseId) !== selected)
-      throw unavailable("The case closed during runtime observation");
-    if (JSON.stringify(current) !== JSON.stringify(selected.runtime)) {
-      this.invalidateCases();
+    const { runtime } = await this.#observe(signal);
+    if (!sameRuntime(runtime, selected.runtime)) {
       throw unavailable(
         "Guest runtime generation changed; the old case cannot authorize new work",
       );
     }
+    if (this.#cases.get(caseId) !== selected)
+      throw unavailable("The case closed during runtime observation");
     return selected;
   }
 
@@ -80,6 +102,7 @@ export class GuestRuntimeBinding {
   /** A hypervisor cutover revokes cases without closing the borrowed guest transport. */
   invalidateCases(): void {
     this.#generation = Symbol();
+    this.#current = undefined;
     this.#cases.clear();
   }
   async close(): Promise<void> {
@@ -88,6 +111,13 @@ export class GuestRuntimeBinding {
     await this.transport.close();
   }
 }
+
+const sameRuntime = (a: GuestRuntimeIdentity, b: GuestRuntimeIdentity) =>
+  a.guestId === b.guestId &&
+  a.computerName === b.computerName &&
+  a.bridgeInstanceId === b.bridgeInstanceId &&
+  a.bridgeProcessId === b.bridgeProcessId &&
+  a.bridgeProcessStartTicks === b.bridgeProcessStartTicks;
 
 const unavailable = (reason: string) =>
   new AnalysisCapabilityUnavailableError(
