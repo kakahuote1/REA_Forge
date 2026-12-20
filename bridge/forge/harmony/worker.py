@@ -9,6 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.paths import PRIVATE_ROOT
+from common.retained_json import request_scratch
 from common.static_files import bounded_file, identity, read_json, read_operator_configuration, sha256_file, stage_input
 from harmony.archive import abc_header, inspect_archive
 from harmony.engines import abc, ark, jadx
@@ -23,7 +24,8 @@ FACETS = {"summary", "package", "entries", "metadata", "abc", "resources", "head
 
 def perform(operation: str, values: dict, selected: dict, workspace: Path) -> dict:
     suffix = ".index" if operation == "forge_inspect_abc" and values.get("action") == "resources" else ".abc" if operation in {"forge_inspect_abc", "forge_disassemble_ark", "forge_render_abc_method"} else ".hap"
-    target, source = stage_input(selected, values["path"], workspace, leaf="input" + suffix, maximum=64 * 1024 * 1024 if suffix in {".abc", ".index"} else 256 * 1024 * 1024)
+    scratch = request_scratch(Path(sys.argv[1]), FAMILIES[operation])
+    target, source = stage_input(selected, values["path"], scratch, leaf="input" + suffix, maximum=64 * 1024 * 1024 if suffix in {".abc", ".index"} else 256 * 1024 * 1024)
     document = {"target": target, "artifacts": [], "sample_execution": False, "network_used": False}
     if operation == "forge_inspect_hap":
         package = inspect_archive(source, workspace / "package")
@@ -48,7 +50,6 @@ def perform(operation: str, values: dict, selected: dict, workspace: Path) -> di
         raise ValueError("unknown fixed Harmony operation")
     if sha256_file(Path(target["path"])) != target["sha256"]:
         raise ValueError("original Harmony input changed during analysis")
-    source.unlink()  # The original identity and derived outputs remain; no duplicate input archive retained.
     return document
 
 

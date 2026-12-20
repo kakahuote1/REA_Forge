@@ -10,6 +10,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.paths import PRIVATE_ROOT
+from common.retained_json import request_scratch
 from common.static_files import bounded_file, identity, pinned, read_json, read_operator_configuration, run_native, sha256_file, stage_input
 
 FAMILY = {
@@ -156,7 +157,8 @@ def execute(operation: str, values: dict) -> dict:
             raise ValueError("database result exceeds its retained bound")
         (workspace / "result.json").write_bytes(raw)
     else:
-        target, staged = stage_input(selected, values["path"], workspace, leaf="input" + Path(values["path"]).suffix, maximum=MAX_INPUT)
+        scratch = request_scratch(Path(sys.argv[1]), family)
+        target, staged = stage_input(selected, values["path"], scratch, leaf="input" + Path(values["path"]).suffix, maximum=MAX_INPUT)
         input_format = values.get("format", "pe" if family == "capa" else "auto")
         if input_format not in ({"pe", "elf", "sc32", "sc64"} if family == "capa" else {"auto", "pe", "sc32", "sc64"}):
             raise ValueError("unsupported engine input format")

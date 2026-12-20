@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.paths import PRIVATE_ROOT
+from common.retained_json import request_scratch
 from common.static_files import bounded_file, identity, pinned, read_json, read_operator_configuration, run_native, sha256_file, stage_input
 from ida.host_profile import prepare
 
@@ -72,7 +73,8 @@ def execute(operation: str, values: dict) -> dict:
             api = api_source(selected)
             profile = prepare(selected, workspace)
             suffix = ".i64" if Path(values["path"]).suffix.casefold() in {".idb", ".i64"} else ".bin"
-            target, source = stage_input(selected, values["path"], workspace, leaf="input" + suffix, maximum=128 * 1024 * 1024)
+            scratch = request_scratch(Path(sys.argv[1]), family)
+            target, source = stage_input(selected, values["path"], scratch, leaf="input" + suffix, maximum=128 * 1024 * 1024)
             if values.get("expected_sha256") and target["sha256"] != values["expected_sha256"]:
                 raise ValueError("selected IDA input differs from required preimage")
             request = workspace / "engine-request.json"
@@ -97,7 +99,6 @@ def execute(operation: str, values: dict) -> dict:
             if sha256_file(Path(target["path"])) != target["sha256"]:
                 raise ValueError("original IDA input changed during static analysis")
             api_source(selected)
-            source.unlink()  # Engine closed the DB; do not retain a duplicate input binary.
         elif operation == "forge_assemble_ida":
             request = workspace / "engine-request.json"
             request.write_text(json.dumps({"operation": operation, "arguments": values, "workspace": str(workspace), "api_source_root": str(api_source(selected))}), encoding="utf-8")

@@ -6,6 +6,7 @@ import math
 import sys
 import time
 
+from common.retained_json import request_scratch
 from common.static_files import identity, pinned, sha256_file, stage_input
 from android_build.project_files import copy_tree, edits, input_directory, load_receipt, tree, validate_apk
 from common.static_files import run_native
@@ -41,7 +42,8 @@ def prepare(values: dict, selected: dict, workspace: Path) -> dict:
         if not (project / "apktool.yml").is_file() or not (project / "AndroidManifest.xml").is_file():
             raise ValueError("import requires a decoded apktool project")
     else:
-        target, staged = stage_input(selected, values["path"], workspace, leaf="input.apk", maximum=256 * 1024 * 1024)
+        scratch = request_scratch(Path(sys.argv[1]), "apk_workspace")
+        target, staged = stage_input(selected, values["path"], scratch, leaf="input.apk", maximum=256 * 1024 * 1024)
         target["kind"] = "file"
         validate_apk(staged)
         framework = Path(sys.argv[1]).resolve(strict=True).parent / "framework"

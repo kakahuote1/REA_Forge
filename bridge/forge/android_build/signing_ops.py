@@ -77,7 +77,8 @@ def signing_key(selected: dict, workspace: Path, values: dict) -> tuple:
 
 
 def sign(values: dict, selected: dict, workspace: Path) -> dict:
-    target, source = stage_input(selected, values["path"], workspace, leaf="input.apk", maximum=256 * 1024 * 1024)
+    scratch = request_scratch(Path(sys.argv[1]), "apk_signing")
+    target, source = stage_input(selected, values["path"], scratch, leaf="input.apk", maximum=256 * 1024 * 1024)
     target["kind"] = "file"
     validate_apk(source)
     key, alias, passwords, reference = signing_key(selected, workspace, values)

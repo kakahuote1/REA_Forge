@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.paths import PRIVATE_ROOT
+from common.retained_json import request_scratch
 from common.static_files import bounded_file, identity, pinned, read_json, read_operator_configuration, run_native, sha256_file, stage_input
 from python_reverse.model_runner import MAGICS, ModelMemoryAdmissionError, require_model_memory
 
@@ -39,9 +40,8 @@ def execute(operation: str, values: dict) -> dict:
         document = read_json(full, 2 * 1024 * 1024)
     else:
         selected = read_operator_configuration()[FAMILY[operation]]
-        workspace = WORK / secrets.token_hex(16)
-        workspace.mkdir(parents=True, exist_ok=False)
-        target, source = stage_input(selected, values["path"], workspace, leaf="input.pyc", maximum=8 * 1024 * 1024)
+        scratch = request_scratch(Path(sys.argv[1]), FAMILY[operation])
+        target, source = stage_input(selected, values["path"], scratch, leaf="input.pyc", maximum=8 * 1024 * 1024)
         if operation == "forge_decompile_modern_python":
             with source.open("rb") as stream:
                 version = MAGICS.get(stream.read(4).hex())
@@ -50,24 +50,26 @@ def execute(operation: str, values: dict) -> dict:
                             "reason": "only qualified CPython 3.9/3.10/3.11/3.12 magics are supported"}
             else:
                 require_model_memory(selected.get("minimum_free_memory_bytes", 3 * 1024 * 1024 * 1024))
-                (workspace / "model-selection.json").write_text(json.dumps(selected), encoding="utf-8")
+                (scratch / "model-selection.json").write_text(json.dumps(selected), encoding="utf-8")
                 python = pinned(selected, "python")
-                _, _, timing = run_native([str(python), "-I", "-X", "utf8", str(Path(__file__).with_name("model_runner.py")), str(workspace)],
-                    workspace, timeout_ms=values.get("timeout_ms", 112000), prefix="model", maximum=2 * 1024 * 1024, maximum_timeout_ms=112000)
-                document = read_json(workspace / "model-result.json", 2 * 1024 * 1024)
+                _, _, timing = run_native([str(python), "-I", "-X", "utf8", str(Path(__file__).with_name("model_runner.py")), str(scratch)],
+                    scratch, timeout_ms=values.get("timeout_ms", 112000), prefix="model", maximum=2 * 1024 * 1024, maximum_timeout_ms=112000)
+                document = read_json(scratch / "model-result.json", 2 * 1024 * 1024)
                 document["timing"] = timing
                 # Model verification compilation/cache files are disposable, not user data.
                 # They remain owned until process-family settlement; no target is executed.
         else:
             parameters = {**values, "mode": "disassemble" if operation == "forge_disassemble_python" else "decompile"}
-            (workspace / "library-request.json").write_text(json.dumps({"arguments": parameters, "selected": selected}), encoding="utf-8")
+            (scratch / "library-request.json").write_text(json.dumps({"arguments": parameters, "selected": selected}), encoding="utf-8")
             python = pinned(selected, "python")
-            _, _, timing = run_native([str(python), "-I", "-S", "-X", "utf8", str(Path(__file__).with_name("library_runner.py")), str(workspace)],
-                workspace, timeout_ms=values.get("timeout_ms", 35000), prefix="library", maximum=2 * 1024 * 1024)
-            document = read_json(workspace / "library-result.json", 2 * 1024 * 1024)
+            _, _, timing = run_native([str(python), "-I", "-S", "-X", "utf8", str(Path(__file__).with_name("library_runner.py")), str(scratch)],
+                scratch, timeout_ms=values.get("timeout_ms", 35000), prefix="library", maximum=2 * 1024 * 1024)
+            document = read_json(scratch / "library-result.json", 2 * 1024 * 1024)
             document["timing"] = timing
         if sha256_file(Path(target["path"])) != target["sha256"] or sha256_file(source) != target["sha256"]:
             raise ValueError("Python input changed during analysis")
+        workspace = WORK / secrets.token_hex(16)
+        workspace.mkdir(parents=True, exist_ok=False)
         full = workspace / "result.json"
         data = json.dumps(document, ensure_ascii=True, allow_nan=False).encode("utf-8")
         if len(data) > 2 * 1024 * 1024:

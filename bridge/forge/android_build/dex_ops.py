@@ -5,9 +5,11 @@ import hashlib
 from pathlib import Path
 import re
 import struct
+import sys
 import zipfile
 import zlib
 
+from common.retained_json import request_scratch
 from common.static_files import bounded_file, identity, sha256_file, stage_input
 from android_build.project_files import copy_tree, edits, input_directory, load_receipt, relative, tree, validate_apk
 from android_build.project_ops import engine, java, native
@@ -34,7 +36,8 @@ def facts(path: Path) -> dict:
 
 
 def disassemble(values: dict, selected: dict, workspace: Path) -> dict:
-    target, source = stage_input(selected, values["path"], workspace, leaf="input.bin", maximum=256 * 1024 * 1024)
+    scratch = request_scratch(Path(sys.argv[1]), "smali")
+    target, source = stage_input(selected, values["path"], scratch, leaf="input.bin", maximum=256 * 1024 * 1024)
     target["kind"] = "file"
     with source.open("rb") as stream:
         is_dex = stream.read(4) == b"dex\n"
