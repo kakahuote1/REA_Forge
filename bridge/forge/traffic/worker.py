@@ -15,6 +15,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.paths import PRIVATE_ROOT
+from common.retained_json import request_scratch
 from common.static_files import bounded_file, identity, json_object, pinned, read_json, read_operator_configuration, run_native, sha256_file, stage_input
 from traffic.api_documents import normalize
 
@@ -84,9 +85,9 @@ def keylog(selected: dict, source: str, command_root: Path) -> dict:
 
 def pcap(operation: str, values: dict, selected: dict, workspace: Path) -> tuple[dict, dict, dict]:
     tshark = pinned(selected, "tshark")
-    target, capture = stage_input(selected, values["path"], workspace, leaf="input.pcap", maximum=256 * 1024 * 1024)
+    command_root = request_scratch(Path(sys.argv[1]), "pcap")
+    target, capture = stage_input(selected, values["path"], command_root, leaf="input.pcap", maximum=256 * 1024 * 1024)
     require_packet_container(capture)
-    command_root = Path(sys.argv[1]).resolve(strict=True).parent
     profile = command_root / "wireshark-profile"
     profile.mkdir()
     for name in ("plugins", "extcap"):
@@ -197,7 +198,8 @@ def filtered(document: dict, values: dict) -> dict:
 
 
 def api_asset(operation: str, values: dict, selected: dict, workspace: Path) -> tuple[dict, dict, dict]:
-    target, staged = stage_input(selected, values["path"], workspace, leaf="input.json", maximum=8 * 1024 * 1024)
+    scratch = request_scratch(Path(sys.argv[1]), "api_documents")
+    target, staged = stage_input(selected, values["path"], scratch, leaf="input.json", maximum=8 * 1024 * 1024)
     def parse_document(path: Path) -> dict:
         try:
             return normalize(read_json(path, 8 * 1024 * 1024))
@@ -207,7 +209,7 @@ def api_asset(operation: str, values: dict, selected: dict, workspace: Path) -> 
     document = {"view": operation, "rows": [], "artifacts": [], "format": normalized["format"], "metadata": normalized["metadata"],
                 "endpoint_count": len(normalized["endpoints"]), "variable_count": len(normalized["variables"]), "variable_values": "sha256-only"}
     if operation == "forge_compare_api_assets":
-        right, right_staged = stage_input(selected, values["right_path"], workspace, leaf="right.json", maximum=8 * 1024 * 1024)
+        right, right_staged = stage_input(selected, values["right_path"], scratch, leaf="right.json", maximum=8 * 1024 * 1024)
         other = parse_document(right_staged)
         def grouped(items: list[dict]) -> dict:
             groups = {}

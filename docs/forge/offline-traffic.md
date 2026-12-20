@@ -56,6 +56,8 @@ Engine deadlines are 1–45,000 ms, default 35,000 ms, inside the existing
 55-second owned-helper envelope. REA owns and settles the helper process family;
 failed cleanup retains its owner for retry. Internal children are hidden.
 
+The request owner removes staged packet files and both sides of a document
+comparison when the operation settles. This does not redact the results.
 Complete bounded JSON/native output and exported payloads stay in a private
 workspace. Inline results contain at most 100 rows and explicit preview
 omissions. Read later pages or byte windows using the returned receipt and

@@ -302,6 +302,11 @@ try {
     const result = parseEvidence(
       JSON.parse(response.content.find((part) => part.type === "text").text),
     ).normalized_result;
+    if (FORGE_TRAFFIC_OPERATIONS.includes(name) && name !== "forge_read_traffic_result") {
+      const files = await readdir(result.workspace);
+      for (const input of ["input.pcap", "input.json", "right.json", "session.keys"])
+        assert.ok(!files.includes(input), `${name} retained ${input}`);
+    }
     if (result.result?.receipt_path)
       report.results.push({
         name,
