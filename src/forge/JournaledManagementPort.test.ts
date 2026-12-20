@@ -12,7 +12,7 @@ const request: EnvironmentManagementIntent = {
 };
 const before: ManagementPreflight = {
   targetId: "synthetic", objectName: "old", generation: "a".repeat(64),
-  ready: true, protected: false, facts: { privateFact: "not for the journal" },
+  ready: true, protected: false, occupancy: "idle", outstanding: "none", facts: { privateFact: "not for the journal" },
 };
 const after = {
   operation: request.operation, targetId: before.targetId, objectName: before.objectName,
@@ -65,6 +65,8 @@ it("reserves the entire management lane before inspecting, and a second OS proce
 }, 12000);
 
 it.each([{ protected: true }, { ready: false }, { generation: "c".repeat(64) },
+  { occupancy: "borrowed" as const }, { occupancy: "busy" as const },
+  { outstanding: "pending" as const }, { outstanding: "unknown" as const },
   { targetId: "other" }, { objectName: "other" }])("rejects changed identity under the lock: %o", async change => {
   const root = await sandbox();
   const { backend, port } = fixture(root);

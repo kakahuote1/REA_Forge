@@ -13,7 +13,7 @@ const intent = {
   purpose: "explicit_cleanup", necessity: "Individually reviewed mock backup",
 } as const;
 
-it.each(["accept", "decline", "cancel", "wrong", "unsupported", "drift", "postflight"])(
+it.each(["accept", "decline", "cancel", "wrong", "unsupported", "drift", "borrowed", "pending", "postflight"])(
   "uses a separate SDK client form and a persistent single-writer check: %s", async scenario => {
     const directory = await mkdtemp(join(tmpdir(), "management-mcp-"));
     const client = new Client({ name: "isolated-test", version: "1" },
@@ -35,6 +35,8 @@ it.each(["accept", "decline", "cancel", "wrong", "unsupported", "drift", "postfl
     const backend: ManagementBackend = {
       inspect: vi.fn(async () => ({
         targetId: intent.targetId, objectName: intent.objectName, ready: true, protected: false,
+        occupancy: scenario === "borrowed" && inspected === 1 ? "borrowed" as const : "idle" as const,
+        outstanding: scenario === "pending" && inspected === 2 ? "pending" as const : "none" as const,
         generation: ++inspected === 3 && scenario === "drift" ? "e".repeat(64) : generation,
         facts: { private: "never-send-facts" },
       })),

@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { EnvironmentManagement, type EnvironmentManagementIntent, type EnvironmentManagementPort, type ManagementPreflight } from "./EnvironmentManagement.js";
 
 const intent: EnvironmentManagementIntent = { operation: "delete_snapshot", targetId: "win10", objectName: "one-exact-snapshot", purpose: "explicit_cleanup", necessity: "The selected obsolete snapshot has an individually reviewed backup and disk chain." };
-const observed: ManagementPreflight = { targetId: intent.targetId, objectName: intent.objectName, generation: "a".repeat(64), protected: false, ready: true, facts: {} };
+const observed: ManagementPreflight = { targetId: intent.targetId, objectName: intent.objectName, generation: "a".repeat(64), protected: false, ready: true, occupancy: "idle", outstanding: "none", facts: {} };
 const receipt = {
   applied: true, operation: intent.operation, targetId: intent.targetId,
   objectName: intent.objectName, previousGeneration: observed.generation,
@@ -14,6 +14,28 @@ const fixture = () => {
   return { port, owner: new EnvironmentManagement(port, () => now), expire: () => { now += 600001; } };
 };
 const confirmed = { confirm: vi.fn(async () => ({ action: "accept" as const, typedTarget: intent.objectName })) };
+
+it("fails closed before a prompt for missing ownership or outstanding state", async () => {
+  const { port, owner } = fixture();
+  for (const field of ["occupancy", "outstanding"] as const) {
+    const incomplete = { ...observed };
+    Reflect.deleteProperty(incomplete, field);
+    vi.mocked(port.inspect).mockResolvedValueOnce(incomplete);
+    await expect(owner.prepare(intent)).rejects.toThrow("idle target");
+  }
+  expect(port.applyOne).not.toHaveBeenCalled();
+  await owner.close();
+});
+
+it("consumes approval when the idle target becomes borrowed while waiting for input", async () => {
+  const { port, owner } = fixture();
+  const proposal = await owner.prepare(intent);
+  vi.mocked(port.inspect).mockResolvedValueOnce({ ...observed, occupancy: "borrowed" });
+  await expect(owner.execute(proposal.proposalId, confirmed)).rejects.toThrow("idle target");
+  await expect(owner.execute(proposal.proposalId, confirmed)).rejects.toThrow("consumed");
+  expect(port.applyOne).not.toHaveBeenCalled();
+  await owner.close();
+});
 
 it("consumes proposals before requiring separate trusted confirmation; arguments never authorize deletion", async () => {
   const { port, owner } = fixture();

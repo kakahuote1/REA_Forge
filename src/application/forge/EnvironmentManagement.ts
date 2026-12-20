@@ -33,6 +33,10 @@ export interface ManagementPreflight {
   readonly generation: string;
   readonly protected: boolean;
   readonly ready: boolean;
+  /** Fresh vendor observations, not the requesting client's assertion of ownership. */
+  readonly occupancy: "idle" | "borrowed" | "busy" | "unknown";
+  /** Prior vendor work, distinct from this port's own exclusive reservation. */
+  readonly outstanding: "none" | "pending" | "unknown";
   readonly facts: JsonObject;
 }
 export interface PreparedEnvironmentManagement {
@@ -339,6 +343,10 @@ export function assertManagementIdentity(
   )
     throw unavailable(
       "Preflight did not establish the exact stable target/object and generation",
+    );
+  if (observed.occupancy !== "idle" || observed.outstanding !== "none")
+    throw unavailable(
+      "Management requires an idle target with no outstanding vendor operation",
     );
   if (observed.protected && NEEDS_CONFIRMATION.has(intent.operation))
     throw unavailable(
